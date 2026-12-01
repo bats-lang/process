@@ -1,0 +1,11 @@
+[package]
+name = "signalsend"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"file" = ""
+"list" = ""
+"process" = ""
+"result" = ""
