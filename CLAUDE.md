@@ -105,6 +105,65 @@ stdout inherited, and ENOENT (2), EACCES (13) and E2BIG (7) returned with the pr
 case runs under valgrind (the success cases too: the C reads argv, extra and the merged environment right before execve), which finds no error or leak. bats `with-env` (bats-lang/bats#539)
 moves to it once it is published.
 
+## signal-send: a signal to a child or a pid, each answer its own constructor (#116)
+
+`child_signal(c, s)` and `pid_signal(pid, s)` send the signal `s` with kill(2) and answer a
+`signal_outcome`, a linear datatype matched with `case+`: `signal_sent()`, `signal_no_process()`
+(ESRCH), `signal_not_permitted()` (EPERM) and `signal_unexpected(errno)` (anything else: kill documents
+only EINVAL besides those two, and the types rule it out). New names; nothing is deprecated.
+
+* **The signal is a name, not a number** (`signal_name`: `signal_hangup`, `signal_interrupt`,
+  `signal_quit`, `signal_kill`, `signal_terminate`, `signal_user1`, `signal_user2`, `signal_stop`,
+  `signal_continue`): the numbers differ by platform (SIGUSR1 is 10 on Linux, 30 on macOS and the
+  BSDs), so the C maps a name's index (`[w:nat | w < 9]`, from the `case+`) to the platform's own macro
+  through a table of nine; no number is written in bats and no index can fall outside the table.
+* **pid > 0 in the type** (`{p:pos}`): kill(0, ...) signals this process group, kill(-n, ...) group n
+  and kill(-1, ...) every process this one may signal, so none of them can be named.
+* **Trusted, where it lives** (the C block): `_proc_signal` calls kill once and decodes its answer.
+  `child_signal` trusts the child's pid as `child_wait` does: `child_mk` is a public constructor, so a
+  forged `child_mk(n)` with n <= 0 would reach kill as a group or every process; spawn makes a child
+  only with a pid > 0. A child reaped by `child_try_wait_outcome` keeps its handle, so a signal after
+  that names a pid that may be another process's by then; signal before the wait that reaps.
+* **Tested** (`tests/dynamic/signalsend`, valgrind): for each trappable name a `/bin/sh` child traps
+  that one signal with its own exit code, writes two bytes, and is signalled once they are read, so a
+  name mapped to another signal fails (shown by a mutant that swapped SIGUSR1 and SIGUSR2); SIGKILL
+  ends a child with signal 9; `signal_stop` leaves the child in state T (read with `ps`) and
+  `signal_continue` runs its CONT trap; a pid no process has (2000000000) is `signal_no_process` by
+  both forms; pid 1 with SIGCONT is `signal_not_permitted` for a user other than root and
+  `signal_sent` for root (SIGCONT does nothing to a running process), the uid read with `id -u`.
+  `signal_unexpected` has no real call that makes it. `tests/static`: `accept/signal-all`,
+  `reject/signal-outcome-not-matched` (EPERM left out of a match), `reject/signal-pid-not-positive`
+  (pid 0).
+
+## spawn-directory: a spawn in a working directory (#118)
+
+`spawn_in_directory_proved(nul, directory_nul | path, directory, argv, extra, stdin, stdout, stderr)` is
+`spawn_inherit_env_with_proved` (the parent's environment plus `extra`) with the child started in `directory`.
+The directory is a path of its own with its NUL proved as the executable's is: a second `NUL_AT(ds, nd, kd)` and a
+`cborrow(ld, nd, ds)` of the same cells (made by `path_of_string_proved`, like the path), so the C reads it as a
+string only where the type says it ends. The child calls `chdir` after its streams are set and before the exec,
+so a relative directory is taken from the parent's working directory, and a relative executable path or PATH
+entry is then taken from the new directory (as Rust's `Command::current_dir` and `posix_spawn_file_actions_addchdir`
+do). The parent's own directory never changes.
+
+The answer is `spawn_outcome`, a linear datatype with a constructor for each outcome: `spawn_started(pipes)`,
+`spawn_failed(errno)` (a pipe, a fork, an exec that could not run, or E2BIG, as the result's `err` of the other
+forms) and `spawn_directory_failed(errno)` (the child could not enter the directory: ENOENT for a missing one,
+ENOTDIR for a file; nothing ran). The child reports which step failed beside the errno on the close-on-exec pipe
+the exec's errno already took, so a missing directory and a missing command, both ENOENT, are two constructors,
+never folded into one. Nothing is deprecated: the other six spawns keep their types and their `result`; their C
+call is the same function given no directory (a null pointer), so `spawn_directory_failed` cannot come for them.
+Trusted, as for spawn: the C (`_proc_spawn`, one more argument and the step in its report).
+
+Tested: `tests/dynamic/spawndir` (valgrind) runs `pwd -P` in `/` and `ls` in a relative `src/bin` with the
+child's stdout the test's own (`expected` holds what they print), a missing directory (`spawn_directory_failed`,
+2), a file as the directory (20), a command found nowhere in a directory that exists (`spawn_failed`, 2), and
+`ls src/bin` in `.` afterwards (the parent's directory is unchanged); `tests/dynamic/oldspawn` and `nulpath` call
+the forms that stay. Rejected (`tests/static/reject/`, each with its exact `expect`): the directory's NUL of
+another array of the same size (`directory-nul-other-array`), the path's NUL given for the directory
+(`directory-nul-of-path`), and a match of the outcome without `spawn_directory_failed`
+(`spawn-outcome-directory-not-matched`); the control is `accept/directory-nul-same-array`.
+
 ## address-limit: a spawn with the child's address space limited (#92)
 
 `spawn_inherit_env_with_address_limit(nul | path, argv, extra, address_limit_bytes, ...)` is
@@ -117,9 +176,10 @@ spawns (`nul-other-array-address-limit`, control `accept/nul-same-array-address-
 refuses (one above the hard limit this process has: EPERM) fails the spawn with its errno, written back
 through the same close-on-exec pipe as an exec that could not run, and the child exits without running
 anything. It is new and additive: no spawn changed its type. The C is one function added to the existing
-block (`_set_address_limit`) and a parameter of the spawn's C (`_proc_spawn_limited`, where `-1` is no
-limit); `_proc_spawn`, which the unproved spawns call, is `_proc_spawn_limited` with `-1`, and the proved
-spawns pass `-1`, so a spawn with no limit runs the same code as before. Enforcement is the kernel's: Linux
+block (`_set_address_limit`) and a parameter of the spawn's C (`_proc_spawn`, where `-1` is no
+limit; the child sets it before the `chdir` and the exec, and a failure is reported on the pipe as theirs
+are, as a failed spawn, never `spawn_directory_failed`); every other spawn passes `-1`, so a spawn with no
+limit runs the same code as before. Enforcement is the kernel's: Linux
 and the BSDs enforce `RLIMIT_AS`; macOS accepts the call and does not enforce it.
 
 Tested, not proved: `tests/dynamic/addresslimit` (the parent under valgrind) spawns itself, not under
@@ -159,3 +219,31 @@ equivalent is explained in a `--known` file, `tests/static/mutation_known.txt`, 
 and a proof that is a constructor's guard or a signature's link gets a reject fixture that fails for
 that one line. `tests/static/run.sh` runs the scripts with `python3 -B -I`, so no `__pycache__` is
 written into the tree that `bats upload` (its last step) needs clean.
+
+## clock: a monotonic clock, a wall clock and a clock wait (#120)
+
+For quire#1194 (a 100 ms tick, a 1 s heartbeat, a check that the wall clock jumped): `monotonic_now()`,
+`wall_now()` and `clock_wait(seconds, nanoseconds)`, new names (nothing beside them is deprecated). The
+readings are `clock_gettime` of `CLOCK_MONOTONIC` and of `CLOCK_REALTIME`, each a linear datatype of its
+own, so a wall reading is never taken for a monotonic one (`tests/static/reject/clock-wall-as-monotonic`):
+`monotonic_at(seconds, nanoseconds)` / `wall_at`, with the seconds an `llint` (the platform's `time_t`;
+an `int` of seconds since 1970 ends in 2038) and the nanoseconds `[ns:nat | ns < 1000000000]`;
+`monotonic_failed(errno)` / `wall_failed`; and `monotonic_unexpected(seconds, nanoseconds)` /
+`wall_unexpected`, both raw, for nanoseconds outside [0, 1000000000), which POSIX rules out and the C
+decodes once rather than passing on. `clock_wait` is `nanosleep`, resumed with the time left when a
+signal interrupts it (as Rust's `thread::sleep` and Go's `time.Sleep`), answering `clock_waited()` or
+`clock_wait_failed(errno)`; its arguments are timespec's, `{s:nat}` and `[ns:nat | ns < 1000000000]`,
+so the EINVAL of nanosleep has no type (`reject/clock-wait-nanoseconds-over`, `clock-wait-seconds-negative`).
+All three are POSIX (macOS has `clock_gettime` since 10.12); `clock_nanosleep`, which macOS lacks, is
+not used. The C runtime defines no `llint` to `int` conversion (`g0int2int_llint_int` is declared by
+ATS2's prelude, defined nowhere), so the errno of a failed read comes in an `int` of its own.
+
+Trusted (the C block of the section, `_proc_clock_read`, `_proc_clock_nanoseconds`, `_proc_clock_wait`):
+that kind 0 comes only with nanoseconds in range, which `_proc_clock_nanoseconds` hands back typed so.
+`tests/dynamic/clock` (valgrind) measures with the monotonic clock a clock wait of 100 ms, of 1 s and of
+none (each at least what it asked, under 10 s) and checks that the seconds `date +%s` prints are between
+a wall reading before it and one after it; a wait that runs a tenth of its time, and a wall clock read
+from `CLOCK_MONOTONIC`, each fail it. Not run by a test: the failed and unexpected constructors (no
+real call gives them) and the resume after a signal. `accept/clock-all` matches every constructor and
+takes the nanoseconds where under 1000000000 is needed; `reject/clock-reading-not-matched` leaves
+`monotonic_unexpected` out and `clock-nanoseconds-past-second` needs less than the type gives.

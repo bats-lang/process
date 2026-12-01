@@ -1,0 +1,6 @@
+[package]
+name = "clock_all"
+kind = "bin"
+
+[dependencies]
+"process" = ""

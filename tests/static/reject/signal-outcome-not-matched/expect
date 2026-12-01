@@ -1,0 +1,4 @@
+function describe
+line 6
+pattern match is nonexhaustive:
+signal_not_permitted()

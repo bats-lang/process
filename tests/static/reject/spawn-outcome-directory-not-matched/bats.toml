@@ -1,0 +1,8 @@
+[package]
+name = "spawn_outcome_directory_not_matched"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""

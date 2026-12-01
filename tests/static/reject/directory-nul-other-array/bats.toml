@@ -1,0 +1,8 @@
+[package]
+name = "directory_nul_other_array"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
