@@ -194,3 +194,31 @@ equivalent is explained in a `--known` file, `tests/static/mutation_known.txt`, 
 and a proof that is a constructor's guard or a signature's link gets a reject fixture that fails for
 that one line. `tests/static/run.sh` runs the scripts with `python3 -B -I`, so no `__pycache__` is
 written into the tree that `bats upload` (its last step) needs clean.
+
+## clock: a monotonic clock, a wall clock and a clock wait (#120)
+
+For quire#1194 (a 100 ms tick, a 1 s heartbeat, a check that the wall clock jumped): `monotonic_now()`,
+`wall_now()` and `clock_wait(seconds, nanoseconds)`, new names (nothing beside them is deprecated). The
+readings are `clock_gettime` of `CLOCK_MONOTONIC` and of `CLOCK_REALTIME`, each a linear datatype of its
+own, so a wall reading is never taken for a monotonic one (`tests/static/reject/clock-wall-as-monotonic`):
+`monotonic_at(seconds, nanoseconds)` / `wall_at`, with the seconds an `llint` (the platform's `time_t`;
+an `int` of seconds since 1970 ends in 2038) and the nanoseconds `[ns:nat | ns < 1000000000]`;
+`monotonic_failed(errno)` / `wall_failed`; and `monotonic_unexpected(seconds, nanoseconds)` /
+`wall_unexpected`, both raw, for nanoseconds outside [0, 1000000000), which POSIX rules out and the C
+decodes once rather than passing on. `clock_wait` is `nanosleep`, resumed with the time left when a
+signal interrupts it (as Rust's `thread::sleep` and Go's `time.Sleep`), answering `clock_waited()` or
+`clock_wait_failed(errno)`; its arguments are timespec's, `{s:nat}` and `[ns:nat | ns < 1000000000]`,
+so the EINVAL of nanosleep has no type (`reject/clock-wait-nanoseconds-over`, `clock-wait-seconds-negative`).
+All three are POSIX (macOS has `clock_gettime` since 10.12); `clock_nanosleep`, which macOS lacks, is
+not used. The C runtime defines no `llint` to `int` conversion (`g0int2int_llint_int` is declared by
+ATS2's prelude, defined nowhere), so the errno of a failed read comes in an `int` of its own.
+
+Trusted (the C block of the section, `_proc_clock_read`, `_proc_clock_nanoseconds`, `_proc_clock_wait`):
+that kind 0 comes only with nanoseconds in range, which `_proc_clock_nanoseconds` hands back typed so.
+`tests/dynamic/clock` (valgrind) measures with the monotonic clock a clock wait of 100 ms, of 1 s and of
+none (each at least what it asked, under 10 s) and checks that the seconds `date +%s` prints are between
+a wall reading before it and one after it; a wait that runs a tenth of its time, and a wall clock read
+from `CLOCK_MONOTONIC`, each fail it. Not run by a test: the failed and unexpected constructors (no
+real call gives them) and the resume after a signal. `accept/clock-all` matches every constructor and
+takes the nanoseconds where under 1000000000 is needed; `reject/clock-reading-not-matched` leaves
+`monotonic_unexpected` out and `clock-nanoseconds-past-second` needs less than the type gives.

@@ -1,0 +1,6 @@
+[package]
+name = "clock_wait_seconds_negative"
+kind = "bin"
+
+[dependencies]
+"process" = ""
