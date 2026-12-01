@@ -1,0 +1,6 @@
+/
+spawndir.bats
+spawndir.bats
+root=0 relative=0 unchanged=0
+missing=2002 not_directory=2020 no_command=1002
+spawndir: all cases pass

@@ -1,0 +1,8 @@
+[package]
+name = "directory_nul_of_path"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
