@@ -1,0 +1,9 @@
+function signal_then_reap
+line 34
+the linear dynamic variable [c$6432(-1)] is no longer available.
+the dynamic expression cannot be assigned the type [S2Ecst(unreaped_child)].
+mismatch of static terms (tyleq):
+The actual term is: S2Eerrexp()
+The needed term is: S2Ecst(unreaped_child)
+line 31
+the linear dynamic variable [c$6432(-1)] needs to be consumed but it is preserved with the type [S2Ecst(unreaped_child)] instead.

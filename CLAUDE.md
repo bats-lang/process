@@ -120,20 +120,64 @@ only EINVAL besides those two, and the types rule it out). New names; nothing is
 * **pid > 0 in the type** (`{p:pos}`): kill(0, ...) signals this process group, kill(-n, ...) group n
   and kill(-1, ...) every process this one may signal, so none of them can be named.
 * **Trusted, where it lives** (the C block): `_proc_signal` calls kill once and decodes its answer.
-  `child_signal` trusts the child's pid as `child_wait` does: `child_mk` is a public constructor, so a
-  forged `child_mk(n)` with n <= 0 would reach kill as a group or every process; spawn makes a child
-  only with a pid > 0. A child reaped by `child_try_wait_outcome` keeps its handle, so a signal after
-  that names a pid that may be another process's by then; signal before the wait that reaps.
+  `child_signal` takes an `unreaped_child` (next section): the pid is positive in the handle's type,
+  and the handle a spawn made is consumed by the wait that reaps the child. The published `child`
+  cannot be signalled (`reject/signal-published-child`).
 * **Tested** (`tests/dynamic/signalsend`, valgrind): for each trappable name a `/bin/sh` child traps
   that one signal with its own exit code, writes two bytes, and is signalled once they are read, so a
   name mapped to another signal fails (shown by a mutant that swapped SIGUSR1 and SIGUSR2); SIGKILL
   ends a child with signal 9; `signal_stop` leaves the child in state T (read with `ps`) and
   `signal_continue` runs its CONT trap; a pid no process has (2000000000) is `signal_no_process` by
-  both forms; pid 1 with SIGCONT is `signal_not_permitted` for a user other than root and
-  `signal_sent` for root (SIGCONT does nothing to a running process), the uid read with `id -u`.
+  `pid_signal`; pid 1 with SIGCONT is
+  `signal_not_permitted` for a user other than root and `signal_sent` for root (SIGCONT does nothing to a running process), the uid read with `id -u`.
   `signal_unexpected` has no real call that makes it. `tests/static`: `accept/signal-all`,
   `reject/signal-outcome-not-matched` (EPERM left out of a match), `reject/signal-pid-not-positive`
   (pid 0).
+
+## unreaped-child: a child that can be signalled is one no wait has reaped (#121)
+
+`child_mk` is a public constructor of `child` and `child_try_wait_outcome` reaps an ended child but
+keeps its handle, so a `child` proves neither that its pid is positive (a forged `child_mk(~1)` would
+make kill(-1, ...) signal every process) nor that the pid is still the child's (after the reap the
+kernel may give it to another process). Making `child` abstract or putting `pid > 0` in it, as the
+issue suggests, changes a published type, so `child`, `child_mk` and every function on them keep
+their published types (the overlap rule) and the new form is beside them. `child_signal` (#116) was
+not yet published, so it takes the new form:
+
+* `unreaped_child` is `{p:pos} unreaped_child_mk of (int p)`, a linear datavtype: the pid is positive
+  in the constructor's type, so a handle of pid 0 or of a negative pid cannot be built
+  (`reject/unreaped-pid-not-positive`). Nothing is fabricated or trusted for it: the spawn's C answer
+  (`_proc_spawn`, a pid or minus an errno) is typed `[r:int] int r`, and the branch `if pid > 0`
+  that decodes it (`pid >= 0` before) is what gives the success case `pid > 0`. The C never returns 0;
+  if it did, the answer would be the error 0, not a child.
+* Made by the spawns that answer `spawned` (`spawned_mk` of an `unreaped_child` and the three pipe
+  ends): `spawn_unreaped`, `spawn_inherit_env_unreaped` and `spawn_inherit_env_with_unreaped`, the
+  proved spawns (`NUL_AT`) with the child as an `unreaped_child`. The published proved spawns are now
+  these three with the pid given as `child_mk(pid)` (`_spawned_as_pipes`), so there is one spawn
+  path. The unproved spawns (`spawn`, ...) have no unreaped form: they are deprecated (#64).
+* Not reaped, by linearity: `unreaped_wait` consumes the handle, and `unreaped_try_wait` consumes it
+  and gives it back only as `unreaped_running(handle)` while the child runs; `unreaped_ended(outcome)`
+  carries no handle. `child_signal` takes `!unreaped_child`, so the handle a spawn made cannot be
+  signalled once a wait has reaped its child: it no longer exists (`reject/unreaped-signal-after-wait`,
+  `reject/unreaped-signal-after-ended`). `unreaped_pid` gives the pid as `[p:pos] int p`.
+* **Research.** Rust's `Child::kill` keeps the status a wait has reaped and returns `Ok(())` without
+  calling kill once the child is reaped (std's `process_unix.rs`: `if self.status.is_some() { return
+  Ok(()) }`), and `Child::id` stays callable, so a pid taken before the wait can still be given to
+  `libc::kill`. Go's `os.Process.Signal` answers `os.ErrProcessDone` once `Wait` has reaped the
+  process (a done flag checked at run time), and on Linux since Go 1.23 it signals through a pidfd,
+  which cannot name another process. Both are run-time states; here the state is the handle's type:
+  the reap consumes the handle, so the signal cannot be written. A pidfd (Linux 5.3 and later only) is
+  not used: the package is portable to macOS and the BSDs.
+* **Not done here**: an unreaped form of #119's `spawn_in_directory_proved` (it is in its own pull
+  request) and moving the dependents (bats `with-env`) to the unreaped forms, each in a pull request
+  of its own. Nothing is deprecated by this change, so no removal ticket is filed.
+* **Tested**: `tests/dynamic/unreaped` (valgrind): a child blocked in a read is `unreaped_running`,
+  its pid positive, signalled (USR1, its trap's exit 8 is its status) and waited for; a child seen a
+  zombie (`ps`, state Z) is `unreaped_ended` with its exit 5; both inherit-env forms (HOME, an extra
+  variable); ENOENT and E2BIG answer the errno and make no child; and the published `spawn_proved`
+  still gives a positive pid and the child's exit. A fault injected in `unreaped_try_wait` (a running
+  child answered as ended) fails it (the pull request shows the run). `tests/dynamic/signalsend` runs
+  on the unreaped spawn. `accept/unreaped-all` is the control of the rejects.
 
 ## spawn-directory: a spawn in a working directory (#118)
 

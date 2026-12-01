@@ -1,0 +1,11 @@
+[package]
+name = "unreaped"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"file" = ""
+"list" = ""
+"process" = ""
+"result" = ""

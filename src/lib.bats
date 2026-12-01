@@ -406,6 +406,22 @@ end
       pipe_end(serr)
     )
 
+(* unreaped-child (process#121): a linear child handle whose pid is positive
+   in its type, so it never names a process group or every process. Made by
+   the _unreaped spawns; consumed by unreaped_wait, and by unreaped_try_wait
+   once the child has ended, so no handle outlives the reap. *)
+#pub datavtype unreaped_child =
+  | {p:pos} unreaped_child_mk of (int p)
+
+(* unreaped-child: spawn_pipes with an unreaped_child for the child *)
+#pub datavtype spawned(sin:bool, sout:bool, serr:bool) =
+  | spawned_mk(sin, sout, serr) of (
+      unreaped_child,
+      pipe_end(sin),
+      pipe_end(sout),
+      pipe_end(serr)
+    )
+
 (* spawn-directory: how a spawn in a directory ended, each outcome its own
    constructor. spawn_started: the child runs, in the directory. spawn_failed:
    the errno (> 0) of a pipe, a fork, an exec that could not run (ENOENT for a
@@ -497,8 +513,27 @@ end
   | signal_unexpected of (int)
 
 (* signal-send: sends the signal to the child, which stays the caller's to
-   wait for (a stopped or killed child is still reaped by a wait). *)
-#pub fn child_signal(c: !child, s: signal_name): signal_outcome
+   wait for (a stopped or killed child is still reaped by a wait). The child
+   is an unreaped_child (unreaped-child): its pid is positive, and the handle
+   a spawn made no longer exists once a wait has reaped the child. *)
+#pub fn child_signal(c: !unreaped_child, s: signal_name): signal_outcome
+
+(* unreaped-child: the answer of unreaped_try_wait. unreaped_running gives the
+   handle back; unreaped_ended has reaped the child, so there is no handle. *)
+#pub datavtype unreaped_poll =
+  | unreaped_running of (unreaped_child)
+  | unreaped_ended of (child_outcome)
+
+(* unreaped-child: waits for the child and says how it ended, as
+   child_wait_outcome does; the handle is spent. *)
+#pub fn unreaped_wait(c: unreaped_child): child_outcome
+
+(* unreaped-child: asks without blocking whether the child has ended, as
+   child_try_wait_outcome does; the handle comes back only while it runs. *)
+#pub fn unreaped_try_wait(c: unreaped_child): unreaped_poll
+
+(* unreaped-child: the child's pid, positive in its type *)
+#pub fn unreaped_pid(c: !unreaped_child): [p:pos] int p
 
 (* signal-send: sends the signal to the process pid; pid > 0 in the type, so
    a process group (0, -n) or every process (-1) cannot be named. *)
@@ -615,6 +650,43 @@ end
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
   : $R.result(spawn_pipes(sin, sout, serr), int)
+
+(* unreaped-child: spawn_proved, with the child as an unreaped_child *)
+#pub fn spawn_unreaped
+  {sin:bool}{sout:bool}{serr:bool}
+  {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
+  (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
+   argv: $L.listv(arg_entry),
+   envp: $L.listv(arg_entry),
+   stdin_cfg: stream_config(sin),
+   stdout_cfg: stream_config(sout),
+   stderr_cfg: stream_config(serr))
+  : $R.result(spawned(sin, sout, serr), int)
+
+(* unreaped-child: spawn_inherit_env_with_proved, with the child as an
+   unreaped_child *)
+#pub fn spawn_inherit_env_with_unreaped
+  {sin:bool}{sout:bool}{serr:bool}
+  {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
+  (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
+   argv: $L.listv(arg_entry),
+   extra: $L.listv(arg_entry),
+   stdin_cfg: stream_config(sin),
+   stdout_cfg: stream_config(sout),
+   stderr_cfg: stream_config(serr))
+  : $R.result(spawned(sin, sout, serr), int)
+
+(* unreaped-child: spawn_inherit_env_proved, with the child as an
+   unreaped_child *)
+#pub fn spawn_inherit_env_unreaped
+  {sin:bool}{sout:bool}{serr:bool}
+  {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
+  (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
+   argv: $L.listv(arg_entry),
+   stdin_cfg: stream_config(sin),
+   stdout_cfg: stream_config(sout),
+   stderr_cfg: stream_config(serr))
+  : $R.result(spawned(sin, sout, serr), int)
 
 (* address-limit: as spawn_inherit_env_with_proved, with the child's address
    space (RLIMIT_AS, soft and hard) limited to address_limit_bytes, set in the
@@ -880,10 +952,49 @@ in
 end
 
 implement child_signal(c, s) = let
-  val+ @child_mk(pid) = c
+  val+ @unreaped_child_mk(pid) = c
   val p = pid
   prval () = fold@(c)
 in _signal_send(p, s) end
+
+implement unreaped_wait(c) = let
+  val+ ~unreaped_child_mk(pid) = c
+  var number: int = 0
+  val kind = $UNSAFE begin $extfcall(int, "_proc_wait_outcome", pid, 0, addr@number) end
+in
+  if kind = 0 then child_exited(number)
+  else if kind = 1 then child_signaled(number)
+  else if kind = 2 then child_wait_failed(number)
+  else child_wait_unexpected(number)
+end
+
+implement unreaped_try_wait(c) = let
+  val+ ~unreaped_child_mk(pid) = c
+  var number: int = 0
+  val kind = $UNSAFE begin $extfcall(int, "_proc_wait_outcome", pid, 1, addr@number) end
+in
+  if kind = 4 then unreaped_running(unreaped_child_mk(pid))
+  else if kind = 0 then unreaped_ended(child_exited(number))
+  else if kind = 1 then unreaped_ended(child_signaled(number))
+  else if kind = 2 then unreaped_ended(child_wait_failed(number))
+  else unreaped_ended(child_wait_unexpected(number))
+end
+
+implement unreaped_pid(c) = let
+  val+ @unreaped_child_mk(pid) = c
+  val p = pid
+  prval () = fold@(c)
+in p end
+
+(* unreaped-child: a spawned as the published spawn_pipes *)
+fn _spawned_as_pipes {sin,sout,serr:bool}
+  (r: $R.result(spawned(sin, sout, serr), int)): $R.result(spawn_pipes(sin, sout, serr), int) =
+  case+ r of
+  | ~$R.ok(sp) => let
+      val+ ~spawned_mk(c, i, o, e) = sp
+      val+ ~unreaped_child_mk(pid) = c
+    in $R.ok(spawn_pipes_mk(child_mk(pid), i, o, e)) end
+  | ~$R.err(n) => $R.err(n)
 
 implement pid_signal {p} (pid, s) = _signal_send(pid, s)
 
@@ -977,13 +1088,40 @@ fn _spawn_raw_proved
    stdin_cfg: stream_config(sin),
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
-  : $R.result(spawn_pipes(sin, sout, serr), int) =
-  _result_of_outcome(_spawn_ptrs(
-    $UNSAFE begin $UNSAFE.castvwtp1{ptr}(path) end, the_null_ptr,
-    $UNSAFE begin $UNSAFE.castvwtp1{ptr}(argv) end, argv_count,
-    $UNSAFE begin $UNSAFE.castvwtp1{ptr}(envp) end, envp_count,
-    address_limit,
-    stdin_cfg, stdout_cfg, stderr_cfg))
+  : $R.result(spawned(sin, sout, serr), int) = let
+  val sin_mode = _cfg_mode(stdin_cfg)
+  val sin_fd = _cfg_fd(stdin_cfg)
+  val sout_mode = _cfg_mode(stdout_cfg)
+  val sout_fd = _cfg_fd(stdout_cfg)
+  val serr_mode = _cfg_mode(stderr_cfg)
+  val serr_fd = _cfg_fd(stderr_cfg)
+  (* unreaped-child: _proc_spawn returns the child's pid (> 0) or minus an
+     errno; the branch on it below is what proves the pid positive *)
+  val pid = $UNSAFE begin $extfcall([r:int] int r, "_proc_spawn",
+    $UNSAFE.castvwtp1{ptr}(path), the_null_ptr,
+    $UNSAFE.castvwtp1{ptr}(argv), argv_count,
+    $UNSAFE.castvwtp1{ptr}(envp), envp_count,
+    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd, address_limit) end
+in
+  if pid > 0 then let
+    val stdin_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdin_fd") end
+    val stdout_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdout_fd") end
+    val stderr_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stderr_fd") end
+    val sin_end = _build_pipe_end(sin_mode, stdin_pfd, stdin_cfg)
+    val sout_end = _build_pipe_end(sout_mode, stdout_pfd, stdout_cfg)
+    val serr_end = _build_pipe_end(serr_mode, stderr_pfd, stderr_cfg)
+    val () = _consume_cfg(stdin_cfg)
+    val () = _consume_cfg(stdout_cfg)
+    val () = _consume_cfg(stderr_cfg)
+  in
+    $R.ok(spawned_mk(unreaped_child_mk(pid), sin_end, sout_end, serr_end))
+  end
+  else let
+    val () = _consume_cfg(stdin_cfg)
+    val () = _consume_cfg(stdout_cfg)
+    val () = _consume_cfg(stderr_cfg)
+  in $R.err(0 - pid) end
+end
 
 implement path_of_string_proved {sn} (s) = let
   var b = $B.create()
@@ -997,7 +1135,16 @@ implement path_of_string_proved {sn} (s) = let
   prval nul = NUL_mk(len_ok, nul_ok)
 in (nul | a) end
 
-implement spawn_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+(* E2BIG, as _too_big, for the unreaped spawns *)
+fn _spawned_too_big {sin,sout,serr:bool}
+  (stdin_cfg: stream_config(sin), stdout_cfg: stream_config(sout), stderr_cfg: stream_config(serr))
+  : $R.result(spawned(sin, sout, serr), int) = let
+  val () = _consume_cfg(stdin_cfg)
+  val () = _consume_cfg(stdout_cfg)
+  val () = _consume_cfg(stderr_cfg)
+in $R.err(E2BIG) end
+
+implement spawn_unreaped {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, envp, stdin_cfg, stdout_cfg, stderr_cfg) = let
   val @(argv_b, argc, argv_fits) = _build_from_list(argv)
   val @(argv_arr, _) = $B.into_arr(argv_b)
@@ -1007,16 +1154,16 @@ implement spawn_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   val @(fz_e, bv_e) = $A.freeze<byte>(envp_arr)
   val r = (if argv_fits && envp_fits then
     _spawn_raw_proved(nul | path, bv_a, argc, bv_e, envp_c, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
-    else _too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawn_pipes(sin, sout, serr), int)
+    else _spawned_too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawned(sin, sout, serr), int)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
   val () = $A.drop<byte>(fz_e, bv_e)
   val () = $A.free<byte>($A.thaw<byte>(fz_e))
 in r end
 
-implement spawn_inherit_env_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+implement spawn_inherit_env_unreaped {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, stdin_cfg, stdout_cfg, stderr_cfg) =
-  spawn_inherit_env_with_proved(nul | path, argv, $L.list_vt_nil(), stdin_cfg, stdout_cfg, stderr_cfg)
+  spawn_inherit_env_with_unreaped(nul | path, argv, $L.list_vt_nil(), stdin_cfg, stdout_cfg, stderr_cfg)
 
 (* The parent's environment plus extra; address_limit < 0 is no limit (address-limit) *)
 fn _spawn_env_with
@@ -1029,7 +1176,7 @@ fn _spawn_env_with
    stdin_cfg: stream_config(sin),
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
-  : $R.result(spawn_pipes(sin, sout, serr), int) = let
+  : $R.result(spawned(sin, sout, serr), int) = let
   val @(argv_b, argc, argv_fits) = _build_from_list(argv)
   val @(argv_arr, _) = $B.into_arr(argv_b)
   val @(fz_a, bv_a) = $A.freeze<byte>(argv_arr)
@@ -1038,20 +1185,34 @@ fn _spawn_env_with
   val @(fz_e, bv_e) = $A.freeze<byte>(envp_arr)
   val r = (if argv_fits && extra_fits then
     _spawn_raw_proved(nul | path, bv_a, argc, bv_e, ~(extra_c + 1), address_limit, stdin_cfg, stdout_cfg, stderr_cfg)
-    else _too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawn_pipes(sin, sout, serr), int)
+    else _spawned_too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawned(sin, sout, serr), int)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
   val () = $A.drop<byte>(fz_e, bv_e)
   val () = $A.free<byte>($A.thaw<byte>(fz_e))
 in r end
 
-implement spawn_inherit_env_with_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+(* The published proved spawns are the unreaped ones with the child given as a
+   child (unreaped-child) *)
+implement spawn_inherit_env_with_unreaped {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) =
   _spawn_env_with(nul | path, argv, extra, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
 
+implement spawn_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+  (nul | path, argv, envp, stdin_cfg, stdout_cfg, stderr_cfg) =
+  _spawned_as_pipes(spawn_unreaped(nul | path, argv, envp, stdin_cfg, stdout_cfg, stderr_cfg))
+
+implement spawn_inherit_env_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+  (nul | path, argv, stdin_cfg, stdout_cfg, stderr_cfg) =
+  _spawned_as_pipes(spawn_inherit_env_unreaped(nul | path, argv, stdin_cfg, stdout_cfg, stderr_cfg))
+
+implement spawn_inherit_env_with_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+  (nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) =
+  _spawned_as_pipes(spawn_inherit_env_with_unreaped(nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg))
+
 implement spawn_inherit_env_with_address_limit {sin}{sout}{serr}{lp}{np}{cs}{k}{bytes}
   (nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg) =
-  _spawn_env_with(nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg)
+  _spawned_as_pipes(_spawn_env_with(nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg))
 
 (* spawn-directory: both NULs proved, the C reads path and directory as strings. *)
 implement spawn_in_directory_proved {sin}{sout}{serr}{lp}{np}{cs}{k}{ld}{nd}{ds}{kd}

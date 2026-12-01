@@ -1,0 +1,9 @@
+[package]
+name = "signal_published_child"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
+"result" = ""
