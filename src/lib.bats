@@ -33,6 +33,7 @@ $UNSAFE begin
 #include <fcntl.h>
 #include <errno.h>
 #include <string.h>
+#include <signal.h>
 
 typedef struct {
   int pid;
@@ -328,6 +329,21 @@ static int _proc_wait_outcome(int pid, int nohang, int *number) {
   *number = status;
   return 3;
 }
+
+/* signal-send (process#116): kill(2) of one process (pid > 0 by the
+   bats type) with the signal named by which, 0 to 8 by the bats type,
+   mapped to the platform's own number. kind 0 sent, 1 ESRCH, 2 EPERM,
+   3 any other errno (written to *number). */
+static const int _proc_signals[9] =
+  { SIGHUP, SIGINT, SIGQUIT, SIGKILL, SIGTERM, SIGUSR1, SIGUSR2, SIGSTOP, SIGCONT };
+static int _proc_signal(int pid, int which, int *number) {
+  *number = 0;
+  if (kill((pid_t)pid, _proc_signals[which]) == 0) return 0;
+  *number = errno;
+  if (*number == ESRCH) return 1;
+  if (*number == EPERM) return 2;
+  return 3;
+}
 #endif
 %}
 end
@@ -419,6 +435,37 @@ end
 (* Asks without blocking whether the child has ended; an ended child is
    reaped, as child_try_wait does. *)
 #pub fn child_try_wait_outcome(c: !child): child_poll
+
+(* signal-send (process#116): the signals a process can be sent, by name;
+   each is the platform's own number (SIGUSR1 is 10 on Linux, 30 on macOS). *)
+#pub datatype signal_name =
+  | signal_hangup of ()
+  | signal_interrupt of ()
+  | signal_quit of ()
+  | signal_kill of ()
+  | signal_terminate of ()
+  | signal_user1 of ()
+  | signal_user2 of ()
+  | signal_stop of ()
+  | signal_continue of ()
+
+(* signal-send: what kill(2) answered. signal_sent: the signal was sent.
+   signal_no_process: no such process (ESRCH). signal_not_permitted: this
+   process may not signal it (EPERM). signal_unexpected: any other errno,
+   which kill does not document for a valid signal and a pid > 0. *)
+#pub datavtype signal_outcome =
+  | signal_sent of ()
+  | signal_no_process of ()
+  | signal_not_permitted of ()
+  | signal_unexpected of (int)
+
+(* signal-send: sends the signal to the child, which stays the caller's to
+   wait for (a stopped or killed child is still reaped by a wait). *)
+#pub fn child_signal(c: !child, s: signal_name): signal_outcome
+
+(* signal-send: sends the signal to the process pid; pid > 0 in the type, so
+   a process group (0, -n) or every process (-1) cannot be named. *)
+#pub fn pid_signal {p:pos} (pid: int p, s: signal_name): signal_outcome
 
 (* Deprecated, kept for compatibility: wait/signal folds a signal into a failed wait, process#81 removes it; use child_wait_outcome. *)
 #pub fn child_wait(c: child): $R.result(int, int)
@@ -707,6 +754,37 @@ in
   else if kind = 2 then child_ended(child_wait_failed(number))
   else child_ended(child_wait_unexpected(number))
 end
+
+(* signal-send: the index of a signal in _proc_signals *)
+fn _signal_index (s: signal_name): [w:nat | w < 9] int w =
+  case+ s of
+  | signal_hangup() => 0
+  | signal_interrupt() => 1
+  | signal_quit() => 2
+  | signal_kill() => 3
+  | signal_terminate() => 4
+  | signal_user1() => 5
+  | signal_user2() => 6
+  | signal_stop() => 7
+  | signal_continue() => 8
+
+fn _signal_send (pid: int, s: signal_name): signal_outcome = let
+  var number: int = 0
+  val kind = $UNSAFE begin $extfcall(int, "_proc_signal", pid, _signal_index(s), addr@number) end
+in
+  if kind = 0 then signal_sent()
+  else if kind = 1 then signal_no_process()
+  else if kind = 2 then signal_not_permitted()
+  else signal_unexpected(number)
+end
+
+implement child_signal(c, s) = let
+  val+ @child_mk(pid) = c
+  val p = pid
+  prval () = fold@(c)
+in _signal_send(p, s) end
+
+implement pid_signal {p} (pid, s) = _signal_send(pid, s)
 
 implement child_pid(c) = let
   val+ @child_mk(pid) = c
