@@ -208,6 +208,31 @@ another array of the same size (`directory-nul-other-array`), the path's NUL giv
 (`directory-nul-of-path`), and a match of the outcome without `spawn_directory_failed`
 (`spawn-outcome-directory-not-matched`); the control is `accept/directory-nul-same-array`.
 
+## address-limit: a spawn with the child's address space limited (#92)
+
+`spawn_inherit_env_with_address_limit(nul | path, argv, extra, address_limit_bytes, ...)` is
+`spawn_inherit_env_with_proved` with the child's `RLIMIT_AS` set to `address_limit_bytes`, soft and hard
+(as `ulimit -v` sets both), by `setrlimit` in the child between fork and exec, so a test runs a binary in a
+tight address space without `sh -c 'ulimit -v ...'` (array's `run.sh`, bats' dynamic runner). The limit is
+`{bytes:pos} int bytes`, in bytes (at most 2^31 - 1, an `int`); a limit of 0 does not type-check
+(`tests/static/reject/address-limit-zero`), and the NUL of another array is rejected as for the other proved
+spawns (`nul-other-array-address-limit`, control `accept/nul-same-array-address-limit`). A limit the system
+refuses (one above the hard limit this process has: EPERM) fails the spawn with its errno, written back
+through the same close-on-exec pipe as an exec that could not run, and the child exits without running
+anything. It is new and additive: no spawn changed its type. The C is one function added to the existing
+block (`_set_address_limit`) and a parameter of the spawn's C (`_proc_spawn`, where `-1` is no
+limit; the child sets it before the `chdir` and the exec, and a failure is reported on the pipe as theirs
+are, as a failed spawn, never `spawn_directory_failed`); every other spawn passes `-1`, so a spawn with no
+limit runs the same code as before. Enforcement is the kernel's: Linux
+and the BSDs enforce `RLIMIT_AS`; macOS accepts the call and does not enforce it.
+
+Tested, not proved: `tests/dynamic/addresslimit` (the parent under valgrind) spawns itself, not under
+valgrind, in a mode that asks for 16777216 ints (64 MiB, array's `arena_create_class` of `Arena16MiB`):
+with no limit (`spawn_inherit_env_with_proved`) it gets them (exit 2); under the 64 MiB limit calloc answers
+NULL, `arena_none` (exit 3); and a child under the 64 MiB limit that spawns a grandchild with 128 MiB fails
+with EPERM (1), since the hard limit cannot be raised. A build whose C skips `setrlimit` gives exit 2 under
+the limit, which `expected` refuses (shown in the pull request).
+
 ## The proofs are mutation-checked under the infinite-precision solver (bats-lang/quire#594)
 
 The 32-bit solver can make a proof's context contradictory, so a lemma then proves nothing; CI runs
