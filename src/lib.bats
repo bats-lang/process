@@ -30,6 +30,7 @@ $UNSAFE begin
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <string.h>
@@ -113,13 +114,24 @@ static int _proc_exec(const char *path, const char *argv_buf, int argv_count,
 /* Global to pass result back (avoids returning struct by value issues) */
 static _spawn_result_t _spawn_res;
 
-static int _proc_spawn(
+/* address-limit: RLIMIT_AS, soft and hard, as ulimit -v sets both; 0 or -1 with errno. */
+static int _set_address_limit(int bytes) {
+  struct rlimit rl;
+  rl.rlim_cur = (rlim_t)bytes;
+  rl.rlim_max = (rlim_t)bytes;
+  return setrlimit(RLIMIT_AS, &rl);
+}
+
+/* address-limit: address_limit < 0 is no limit; else the child's RLIMIT_AS in
+   bytes, set between fork and exec (a failure is reported as an exec's is). */
+static int _proc_spawn_limited(
   const char *path,
   const char *argv_buf, int argv_count,
   const char *envp_buf, int envp_count,
   int stdin_mode, int stdin_fd,
   int stdout_mode, int stdout_fd,
-  int stderr_mode, int stderr_fd
+  int stderr_mode, int stderr_fd,
+  int address_limit
 ) {
   _spawn_res.pid = -1;
   _spawn_res.stdin_parent_fd = -1;
@@ -243,8 +255,9 @@ static int _proc_spawn(
     } else if (stderr_mode == 2) {
       int dn = open("/dev/null", O_WRONLY); if (dn >= 0) { dup2(dn, 2); close(dn); }
     }
-    _exec_search(path, (char *const *)argv_ptrs,
-           inherit ? envv : (char *const *)envp_ptrs);
+    if (address_limit < 0 || _set_address_limit(address_limit) == 0)
+      _exec_search(path, (char *const *)argv_ptrs,
+             inherit ? envv : (char *const *)envp_ptrs);
     {
       int e = errno;
       ssize_t w;
@@ -280,6 +293,18 @@ static int _proc_spawn(
   if (stderr_mode == 1) close(stderr_fd);
   _spawn_res.pid = pid;
   return pid;
+}
+
+static int _proc_spawn(
+  const char *path,
+  const char *argv_buf, int argv_count,
+  const char *envp_buf, int envp_count,
+  int stdin_mode, int stdin_fd,
+  int stdout_mode, int stdout_fd,
+  int stderr_mode, int stderr_fd
+) {
+  return _proc_spawn_limited(path, argv_buf, argv_count, envp_buf, envp_count,
+    stdin_mode, stdin_fd, stdout_mode, stdout_fd, stderr_mode, stderr_fd, -1);
 }
 
 /* strerror(code) copied into buf[0, max); its length */
@@ -527,6 +552,22 @@ end
   {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
   (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
    argv: $L.listv(arg_entry),
+   stdin_cfg: stream_config(sin),
+   stdout_cfg: stream_config(sout),
+   stderr_cfg: stream_config(serr))
+  : $R.result(spawn_pipes(sin, sout, serr), int)
+
+(* address-limit: as spawn_inherit_env_with_proved, with the child's address
+   space (RLIMIT_AS, soft and hard) limited to address_limit_bytes, set in the
+   child between fork and exec; a limit the system refuses fails the spawn with
+   its errno, as an exec that could not run does. Detail in CLAUDE.md. *)
+#pub fn spawn_inherit_env_with_address_limit
+  {sin:bool}{sout:bool}{serr:bool}
+  {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}{bytes:pos}
+  (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
+   argv: $L.listv(arg_entry),
+   extra: $L.listv(arg_entry),
+   address_limit_bytes: int bytes,
    stdin_cfg: stream_config(sin),
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
@@ -794,6 +835,7 @@ fn _spawn_raw_proved
   (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
    argv: !$A.borrow(byte, la, na), argv_count: int,
    envp: !$A.borrow(byte, le, ne), envp_count: int,
+   address_limit: int,
    stdin_cfg: stream_config(sin),
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
@@ -804,11 +846,11 @@ fn _spawn_raw_proved
   val sout_fd = _cfg_fd(stdout_cfg)
   val serr_mode = _cfg_mode(stderr_cfg)
   val serr_fd = _cfg_fd(stderr_cfg)
-  val pid = $UNSAFE begin $extfcall(int, "_proc_spawn",
+  val pid = $UNSAFE begin $extfcall(int, "_proc_spawn_limited",
     $UNSAFE.castvwtp1{ptr}(path),
     $UNSAFE.castvwtp1{ptr}(argv), argv_count,
     $UNSAFE.castvwtp1{ptr}(envp), envp_count,
-    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd) end
+    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd, address_limit) end
 in
   if pid >= 0 then let
     val stdin_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdin_fd") end
@@ -851,7 +893,7 @@ implement spawn_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   val @(envp_arr, _) = $B.into_arr(envp_b)
   val @(fz_e, bv_e) = $A.freeze<byte>(envp_arr)
   val r = (if argv_fits && envp_fits then
-    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, envp_c, stdin_cfg, stdout_cfg, stderr_cfg)
+    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, envp_c, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
     else _too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawn_pipes(sin, sout, serr), int)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
@@ -863,8 +905,18 @@ implement spawn_inherit_env_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, stdin_cfg, stdout_cfg, stderr_cfg) =
   spawn_inherit_env_with_proved(nul | path, argv, $L.list_vt_nil(), stdin_cfg, stdout_cfg, stderr_cfg)
 
-implement spawn_inherit_env_with_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
-  (nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) = let
+(* The parent's environment plus extra; address_limit < 0 is no limit (address-limit) *)
+fn _spawn_env_with
+  {sin:bool}{sout:bool}{serr:bool}
+  {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
+  (nul: NUL_AT(cs, np, k) | path: !$A.cborrow(lp, np, cs),
+   argv: $L.listv(arg_entry),
+   extra: $L.listv(arg_entry),
+   address_limit: int,
+   stdin_cfg: stream_config(sin),
+   stdout_cfg: stream_config(sout),
+   stderr_cfg: stream_config(serr))
+  : $R.result(spawn_pipes(sin, sout, serr), int) = let
   val @(argv_b, argc, argv_fits) = _build_from_list(argv)
   val @(argv_arr, _) = $B.into_arr(argv_b)
   val @(fz_a, bv_a) = $A.freeze<byte>(argv_arr)
@@ -872,13 +924,21 @@ implement spawn_inherit_env_with_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   val @(envp_arr, _) = $B.into_arr(envp_b)
   val @(fz_e, bv_e) = $A.freeze<byte>(envp_arr)
   val r = (if argv_fits && extra_fits then
-    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, ~(extra_c + 1), stdin_cfg, stdout_cfg, stderr_cfg)
+    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, ~(extra_c + 1), address_limit, stdin_cfg, stdout_cfg, stderr_cfg)
     else _too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawn_pipes(sin, sout, serr), int)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
   val () = $A.drop<byte>(fz_e, bv_e)
   val () = $A.free<byte>($A.thaw<byte>(fz_e))
 in r end
+
+implement spawn_inherit_env_with_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
+  (nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) =
+  _spawn_env_with(nul | path, argv, extra, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
+
+implement spawn_inherit_env_with_address_limit {sin}{sout}{serr}{lp}{np}{cs}{k}{bytes}
+  (nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg) =
+  _spawn_env_with(nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg)
 
 implement exec_inherit_env_with {lp}{np}{cs}{k} (nul | path, argv, extra) = let
   val @(argv_b, argc, argv_fits) = _build_from_list(argv)

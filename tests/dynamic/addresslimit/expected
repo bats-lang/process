@@ -1,0 +1,4 @@
+no limit, allocate: exit 2
+64 MiB limit, allocate: exit 3
+64 MiB limit, raise to 128 MiB: errno 1
+addresslimit: all cases pass

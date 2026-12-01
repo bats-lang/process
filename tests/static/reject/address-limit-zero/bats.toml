@@ -1,0 +1,9 @@
+[package]
+name = "address_limit_zero"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
+"result" = ""
