@@ -34,10 +34,10 @@ fn ended (o: $P.child_outcome): int =
   | ~$P.child_wait_unexpected(s) => 3000 + s
 
 (* /bin/sh -c of argv's script, stdin and stdout piped *)
-fn launch (argv: $L.listv($P.arg_entry)): $R.result($P.spawn_pipes(true, true, false), int) = let
+fn launch (argv: $L.listv($P.arg_entry)): $R.result($P.spawned(true, true, false), int) = let
   val (nul | pa) = $P.path_of_string_proved("/bin/sh")
   val @(fp, bp) = $A.barr_freeze(pa)
-  val r = $P.spawn_proved(nul | bp, argv, $L.list_vt_nil{$P.arg_entry}(),
+  val r = $P.spawn_unreaped(nul | bp, argv, $L.list_vt_nil{$P.arg_entry}(),
     $P.pipe_new(), $P.pipe_new(), $P.dev_null())
   val () = $A.cborrow_drop(fp, bp)
   val () = $A.barr_free($A.barr_thaw(fp))
@@ -84,13 +84,13 @@ end
 fn trapped {sn:nat | sn <= 1024} (script: string sn, s: $P.signal_name): @(int, int, int) =
   case+ launch(sh_c(arg(script))) of
   | ~$R.ok(sp) => let
-      val+ ~$P.spawn_pipes_mk(c, i, o, e) = sp
+      val+ ~$P.spawned_mk(c, i, o, e) = sp
       val ready = read_ready(o)
       val outcome = sent($P.child_signal(c, s))
       val () = $P.pipe_end_close(i)
       val () = $P.pipe_end_close(o)
       val () = $P.pipe_end_close(e)
-    in @(ready, outcome, ended($P.child_wait_outcome(c))) end
+    in @(ready, outcome, ended($P.unreaped_wait(c))) end
   | ~$R.err(_) => @(~3, ~3, ~3)
 
 (* stop, then a ps of the child that must see it stopped (T), then continue,
@@ -98,12 +98,12 @@ fn trapped {sn:nat | sn <= 1024} (script: string sn, s: $P.signal_name): @(int, 
 fn stopped (): @(int, int, int, int) =
   case+ launch(sh_c(arg("trap 'exit 49' CONT; echo r; read x"))) of
   | ~$R.ok(sp) => let
-      val+ ~$P.spawn_pipes_mk(c, i, o, e) = sp
+      val+ ~$P.spawned_mk(c, i, o, e) = sp
       val _ = read_ready(o)
       val stop = sent($P.child_signal(c, $P.signal_stop()))
       var b = $B.create()
       val () = $B.bput(b, "i=0; while [ $i -lt 1000 ]; do ps -o stat= -p ")
-      val () = $B.put_int(b, $P.child_pid(c))
+      val () = $B.put_int(b, $P.unreaped_pid(c))
       val () = $B.bput(b, " | grep -q T && exit 0; i=$((i+1)); done; exit 1")
       val @(arr, len) = $B.to_arr(b)
       val seen = status_of(@(arr, len))
@@ -111,7 +111,7 @@ fn stopped (): @(int, int, int, int) =
       val () = $P.pipe_end_close(i)
       val () = $P.pipe_end_close(o)
       val () = $P.pipe_end_close(e)
-    in @(stop, seen, cont, ended($P.child_wait_outcome(c))) end
+    in @(stop, seen, cont, ended($P.unreaped_wait(c))) end
   | ~$R.err(_) => @(~3, ~3, ~3, ~3)
 
 fn trap_ok (r: @(int, int, int), code: int): bool =
@@ -129,9 +129,6 @@ implement main0 () = let
   val @(stop, seen, cont, cont_end) = stopped()
   (* no process has a pid this large (Linux's pid_max is at most 4194304) *)
   val none_pid = sent($P.pid_signal(2000000000, $P.signal_continue()))
-  val stranger = $P.child_mk(2000000000)
-  val none_child = sent($P.child_signal(stranger, $P.signal_continue()))
-  val _ = ended($P.child_wait_outcome(stranger))
   (* pid 1 belongs to root and is in no session of this test: SIGCONT is
      not permitted unless this test runs as root, where it is sent (and
      does nothing to a running process) *)
@@ -142,7 +139,7 @@ implement main0 () = let
     && trap_ok(terminate, 45) && trap_ok(user1, 46) && trap_ok(user2, 47)
     && trap_ok(kill, 1009)
     && stop = 0 && seen = 0 && cont = 0 && cont_end = 49
-    && none_pid = 1 && none_child = 1 && init_ok
+    && none_pid = 1 && init_ok
 in
   if ok then println! ("signalsend: all cases pass")
   else let
@@ -151,6 +148,6 @@ in
       " terminate=", terminate.1, "/", terminate.2, " user1=", user1.1, "/", user1.2,
       " user2=", user2.1, "/", user2.2, " kill=", kill.1, "/", kill.2,
       " stop=", stop, " seen=", seen, " cont=", cont, "/", cont_end,
-      " none_pid=", none_pid, " none_child=", none_child, " root=", root, " init=", init)
+      " none_pid=", none_pid, " root=", root, " init=", init)
   in exit_void(1) end
 end

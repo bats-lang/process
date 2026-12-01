@@ -1,0 +1,7 @@
+function signal_then_reap
+line 34
+the linear dynamic variable [owned$6439(-1)] is no longer available.
+the dynamic expression cannot be assigned the type [S2Eapp(S2Ecst(UNREAPED); S2EVar(8727))].
+mismatch of static terms (tyleq):
+The actual term is: S2Eerrexp()
+The needed term is: S2Eapp(S2Ecst(UNREAPED); S2EVar(8727))

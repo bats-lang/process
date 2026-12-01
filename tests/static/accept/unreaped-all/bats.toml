@@ -1,0 +1,9 @@
+[package]
+name = "unreaped_all"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
+"result" = ""
