@@ -160,14 +160,6 @@ not yet published, so it takes the new form:
   carries no handle. `child_signal` takes `!unreaped_child`, so the handle a spawn made cannot be
   signalled once a wait has reaped its child: it no longer exists (`reject/unreaped-signal-after-wait`,
   `reject/unreaped-signal-after-ended`). `unreaped_pid` gives the pid as `[p:pos] int p`.
-* **What the public constructor allows.** `unreaped_child_mk` is public (a datavtype's constructor
-  is), so a dependent can build a handle of any positive pid it has, as `pid_signal` takes any
-  positive pid: such a handle names one process and never a process group (kill(0, ...), kill(-n,
-  ...)) or every process (kill(-1, ...)), because the pid is positive in the type. What the types do
-  not rule out is a handle forged from a pid read (`unreaped_pid`) before the reap, then signalled
-  after it, when the kernel may have given the pid to another process; that is a deliberate act on a
-  pid, the same as `pid_signal` of it. A handle that cannot be forged needs an abstract type (an
-  `assume`) or a proof made by a cast, both refused here (a proof is proved, not fabricated).
 * **Research.** Rust's `Child::kill` keeps the status a wait has reaped and returns `Ok(())` without
   calling kill once the child is reaped (std's `process_unix.rs`: `if self.status.is_some() { return
   Ok(()) }`), and `Child::id` stays callable, so a pid taken before the wait can still be given to
