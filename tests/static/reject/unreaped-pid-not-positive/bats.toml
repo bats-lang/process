@@ -1,7 +1,6 @@
 [package]
 name = "unreaped_pid_not_positive"
 kind = "bin"
-unsafe = true
 
 [dependencies]
 "array" = ""

@@ -380,18 +380,12 @@ end
       pipe_end(serr)
     )
 
-(* unreaped-child (process#121): UNREAPED(p) says the process of pid p is a
-   child of this process that no wait has reaped yet. Linear and abstract: a
-   spawn below makes it, a wait that reaps spends it, and nothing else does,
-   so it cannot be forged or kept past the reap. *)
-#pub absview UNREAPED(p: int)
-
-(* unreaped-child: a child handle whose pid is positive in its type and
-   which holds the child's UNREAPED, so a handle of a non-positive pid or of
-   a reaped child cannot be built. Made by the _unreaped spawns; spent by
-   unreaped_wait and by unreaped_try_wait once the child has ended. *)
+(* unreaped-child (process#121): a linear child handle whose pid is positive
+   in its type, so it never names a process group or every process. Made by
+   the _unreaped spawns; consumed by unreaped_wait, and by unreaped_try_wait
+   once the child has ended, so no handle outlives the reap. *)
 #pub datavtype unreaped_child =
-  | {p:pos} unreaped_child_mk of (UNREAPED(p) | int p)
+  | {p:pos} unreaped_child_mk of (int p)
 
 (* unreaped-child: spawn_pipes with an unreaped_child for the child *)
 #pub datavtype spawned(sin:bool, sout:bool, serr:bool) =
@@ -483,8 +477,8 @@ end
 
 (* signal-send: sends the signal to the child, which stays the caller's to
    wait for (a stopped or killed child is still reaped by a wait). The child
-   is an unreaped_child (unreaped-child), so its pid is positive and no wait
-   has reaped it: the pid is still the child's. *)
+   is an unreaped_child (unreaped-child): its pid is positive, and the handle
+   a spawn made no longer exists once a wait has reaped the child. *)
 #pub fn child_signal(c: !unreaped_child, s: signal_name): signal_outcome
 
 (* unreaped-child: the answer of unreaped_try_wait. unreaped_running gives the
@@ -856,30 +850,16 @@ in
   else signal_unexpected(number)
 end
 
-(* unreaped-child, trusted: the one place UNREAPED is made. Called only with
-   the pid a spawn has just made, which no wait has reaped. *)
-fn _unreaped_made {p:pos} (pid: int p): unreaped_child = let
-  prval owned = $UNSAFE begin $UNSAFE.castview0{UNREAPED(p)}(unit_v()) end
-in unreaped_child_mk(owned | pid) end
-
-(* unreaped-child, trusted: the one place UNREAPED is spent. Called only once
-   a wait has reaped the child, or when the pid is handed to a child (the
-   published spawn_pipes), which is no longer this package's to track. *)
-fn _unreaped_spent {p:int} (owned: UNREAPED(p)): void = let
-  prval unit_v() = $UNSAFE begin $UNSAFE.castview0{unit_v}(owned) end
-in () end
-
 implement child_signal(c, s) = let
-  val+ @unreaped_child_mk(owned | pid) = c
+  val+ @unreaped_child_mk(pid) = c
   val p = pid
   prval () = fold@(c)
 in _signal_send(p, s) end
 
 implement unreaped_wait(c) = let
-  val+ ~unreaped_child_mk(owned | pid) = c
+  val+ ~unreaped_child_mk(pid) = c
   var number: int = 0
   val kind = $UNSAFE begin $extfcall(int, "_proc_wait_outcome", pid, 0, addr@number) end
-  val () = _unreaped_spent(owned)
 in
   if kind = 0 then child_exited(number)
   else if kind = 1 then child_signaled(number)
@@ -888,36 +868,30 @@ in
 end
 
 implement unreaped_try_wait(c) = let
-  val+ ~unreaped_child_mk(owned | pid) = c
+  val+ ~unreaped_child_mk(pid) = c
   var number: int = 0
   val kind = $UNSAFE begin $extfcall(int, "_proc_wait_outcome", pid, 1, addr@number) end
 in
-  if kind = 4 then unreaped_running(unreaped_child_mk(owned | pid))
-  else let
-    val () = _unreaped_spent(owned)
-  in
-    if kind = 0 then unreaped_ended(child_exited(number))
-    else if kind = 1 then unreaped_ended(child_signaled(number))
-    else if kind = 2 then unreaped_ended(child_wait_failed(number))
-    else unreaped_ended(child_wait_unexpected(number))
-  end
+  if kind = 4 then unreaped_running(unreaped_child_mk(pid))
+  else if kind = 0 then unreaped_ended(child_exited(number))
+  else if kind = 1 then unreaped_ended(child_signaled(number))
+  else if kind = 2 then unreaped_ended(child_wait_failed(number))
+  else unreaped_ended(child_wait_unexpected(number))
 end
 
 implement unreaped_pid(c) = let
-  val+ @unreaped_child_mk(owned | pid) = c
+  val+ @unreaped_child_mk(pid) = c
   val p = pid
   prval () = fold@(c)
 in p end
 
-(* unreaped-child: a spawned as the published spawn_pipes; the child's
-   UNREAPED is spent, since a child is not tracked *)
+(* unreaped-child: a spawned as the published spawn_pipes *)
 fn _spawned_as_pipes {sin,sout,serr:bool}
   (r: $R.result(spawned(sin, sout, serr), int)): $R.result(spawn_pipes(sin, sout, serr), int) =
   case+ r of
   | ~$R.ok(sp) => let
       val+ ~spawned_mk(c, i, o, e) = sp
-      val+ ~unreaped_child_mk(owned | pid) = c
-      val () = _unreaped_spent(owned)
+      val+ ~unreaped_child_mk(pid) = c
     in $R.ok(spawn_pipes_mk(child_mk(pid), i, o, e)) end
   | ~$R.err(n) => $R.err(n)
 
@@ -1019,15 +993,15 @@ fn _spawn_raw_proved
   val sout_fd = _cfg_fd(stdout_cfg)
   val serr_mode = _cfg_mode(stderr_cfg)
   val serr_fd = _cfg_fd(stderr_cfg)
-  (* unreaped-child, trusted: _proc_spawn returns the child's pid (> 0) or
-     minus an errno (< 0), never 0, so the success branch has pid > 0 *)
-  val pid = $UNSAFE begin $extfcall([r:int | r != 0] int r, "_proc_spawn",
+  (* unreaped-child: _proc_spawn returns the child's pid (> 0) or minus an
+     errno; the branch on it below is what proves the pid positive *)
+  val pid = $UNSAFE begin $extfcall([r:int] int r, "_proc_spawn",
     $UNSAFE.castvwtp1{ptr}(path),
     $UNSAFE.castvwtp1{ptr}(argv), argv_count,
     $UNSAFE.castvwtp1{ptr}(envp), envp_count,
     sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd) end
 in
-  if pid >= 0 then let
+  if pid > 0 then let
     val stdin_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdin_fd") end
     val stdout_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdout_fd") end
     val stderr_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stderr_fd") end
@@ -1038,7 +1012,7 @@ in
     val () = _consume_cfg(stdout_cfg)
     val () = _consume_cfg(stderr_cfg)
   in
-    $R.ok(spawned_mk(_unreaped_made(pid), sin_end, sout_end, serr_end))
+    $R.ok(spawned_mk(unreaped_child_mk(pid), sin_end, sout_end, serr_end))
   end
   else let
     val () = _consume_cfg(stdin_cfg)

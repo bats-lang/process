@@ -4,10 +4,11 @@
 #use process as P
 #use result as R
 
-(* unreaped-child: a published child, whose pid is not proved (child_mk(~1)), cannot be signalled; the control,
+(* unreaped-child: a published child, whose pid is not proved (child_mk(~1)),
+   cannot be signalled. The control,
    accept/unreaped-all, is a handle opened and
-   built again with its own view and pid, signalled while it runs, its pid
-   given to pid_signal, and spent by the wait that reaps it. *)
+   built again with its own pid, signalled while it runs, its pid given to
+   pid_signal, and consumed by the wait that reaps it. *)
 fn describe (o: $P.signal_outcome): int =
   case+ o of
   | ~$P.signal_sent() => 0
@@ -23,8 +24,8 @@ fn ended (o: $P.child_outcome): int =
   | ~$P.child_wait_unexpected(s) => ~s
 
 fn signal_then_reap (c: $P.unreaped_child): int = let
-  val+ ~$P.unreaped_child_mk(owned | pid) = c
-  val c = $P.unreaped_child_mk(owned | pid)
+  val+ ~$P.unreaped_child_mk(pid) = c
+  val c = $P.unreaped_child_mk(pid)
   val by_pid = describe($P.pid_signal($P.unreaped_pid(c), $P.signal_continue()))
 in
   case+ $P.unreaped_try_wait(c) of

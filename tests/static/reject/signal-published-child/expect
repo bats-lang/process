@@ -1,5 +1,5 @@
 function signal_then_reap
-line 32
+line 33
 the dynamic expression cannot be assigned the type [S2Ecst(unreaped_child)].
 mismatch of static terms (tyleq):
 The actual term is: S2Ecst(child)

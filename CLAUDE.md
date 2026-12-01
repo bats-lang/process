@@ -120,15 +120,15 @@ only EINVAL besides those two, and the types rule it out). New names; nothing is
 * **pid > 0 in the type** (`{p:pos}`): kill(0, ...) signals this process group, kill(-n, ...) group n
   and kill(-1, ...) every process this one may signal, so none of them can be named.
 * **Trusted, where it lives** (the C block): `_proc_signal` calls kill once and decodes its answer.
-  `child_signal` takes an `unreaped_child` (next section), so it trusts no pid: the pid is positive
-  in the handle's type and no wait has reaped the child. The published `child` cannot be signalled
-  (`reject/signal-published-child`).
+  `child_signal` takes an `unreaped_child` (next section): the pid is positive in the handle's type,
+  and the handle a spawn made is consumed by the wait that reaps the child. The published `child`
+  cannot be signalled (`reject/signal-published-child`).
 * **Tested** (`tests/dynamic/signalsend`, valgrind): for each trappable name a `/bin/sh` child traps
   that one signal with its own exit code, writes two bytes, and is signalled once they are read, so a
   name mapped to another signal fails (shown by a mutant that swapped SIGUSR1 and SIGUSR2); SIGKILL
   ends a child with signal 9; `signal_stop` leaves the child in state T (read with `ps`) and
   `signal_continue` runs its CONT trap; a pid no process has (2000000000) is `signal_no_process` by
-  `pid_signal` (an `unreaped_child` of such a pid cannot be built); pid 1 with SIGCONT is
+  `pid_signal`; pid 1 with SIGCONT is
   `signal_not_permitted` for a user other than root and `signal_sent` for root (SIGCONT does nothing to a running process), the uid read with `id -u`.
   `signal_unexpected` has no real call that makes it. `tests/static`: `accept/signal-all`,
   `reject/signal-outcome-not-matched` (EPERM left out of a match), `reject/signal-pid-not-positive`
@@ -144,37 +144,37 @@ issue suggests, changes a published type, so `child`, `child_mk` and every funct
 their published types (the overlap rule) and the new form is beside them. `child_signal` (#116) was
 not yet published, so it takes the new form:
 
-* `UNREAPED(p)`, an `absview` (abstract and linear): the process of pid p is this process's child and
-  no wait has reaped it. `unreaped_child` is `{p:pos} unreaped_child_mk of (UNREAPED(p) | int p)`: the
-  pid is positive in the constructor's type and bound to the view's index. A dependent can open a
-  handle and build it again from its own view and pid, but cannot make a view, so it cannot build a
-  handle of pid 0 (`reject/unreaped-pid-not-positive`, the guard alone, with a view of pid 0 made by
-  `$UNSAFE` in an unsafe fixture; `reject/unreaped-pid-not-its-view`, from a real child's view), nor
-  build one again after the reap (`reject/unreaped-rebuilt-after-reap`).
-* Made only by the spawns that answer `spawned` (`spawned_mk` of an `unreaped_child` and the three
-  pipe ends): `spawn_unreaped`, `spawn_inherit_env_unreaped` and `spawn_inherit_env_with_unreaped`,
-  the proved spawns (`NUL_AT`) with the child as an `unreaped_child`. The published proved spawns are
-  now these three with the view spent and the pid given as `child_mk(pid)` (`_spawned_as_pipes`), so
-  there is one spawn path. The unproved spawns (`spawn`, ...) have no unreaped form: they are
-  deprecated (#64).
-* Spent only by a wait that reaps: `unreaped_wait` (consumes the handle) and `unreaped_try_wait`,
-  which answers `unreaped_running(handle)` while the child runs and `unreaped_ended(outcome)`, with no
-  handle, once it reaped it. So a signal after the reap does not type-check
-  (`reject/unreaped-signal-after-wait`, `reject/unreaped-signal-after-ended`). `unreaped_pid` gives
-  the pid as `[p:pos] int p`; `pid_signal` of it is the caller's own claim, as for any pid.
-* **Trusted** (`_unreaped_made`, `_unreaped_spent`: `$UNSAFE.castview0`, the only places the view is
-  made or spent): that `_proc_spawn` returns a pid > 0 or minus an errno, never 0 (its extfcall is
-  typed `[r:int | r != 0] int r`, so the success branch has `pid > 0` with no check), and that the
-  pid the spawn returns is a child of this process that nothing has reaped. Anything else in this
-  process that calls `waitpid(-1, ...)` (a SIGCHLD handler of another library) breaks the second;
-  nothing in bats does.
+* `unreaped_child` is `{p:pos} unreaped_child_mk of (int p)`, a linear datavtype: the pid is positive
+  in the constructor's type, so a handle of pid 0 or of a negative pid cannot be built
+  (`reject/unreaped-pid-not-positive`). Nothing is fabricated or trusted for it: the spawn's C answer
+  (`_proc_spawn`, a pid or minus an errno) is typed `[r:int] int r`, and the branch `if pid > 0`
+  that decodes it (`pid >= 0` before) is what gives the success case `pid > 0`. The C never returns 0;
+  if it did, the answer would be the error 0, not a child.
+* Made by the spawns that answer `spawned` (`spawned_mk` of an `unreaped_child` and the three pipe
+  ends): `spawn_unreaped`, `spawn_inherit_env_unreaped` and `spawn_inherit_env_with_unreaped`, the
+  proved spawns (`NUL_AT`) with the child as an `unreaped_child`. The published proved spawns are now
+  these three with the pid given as `child_mk(pid)` (`_spawned_as_pipes`), so there is one spawn
+  path. The unproved spawns (`spawn`, ...) have no unreaped form: they are deprecated (#64).
+* Not reaped, by linearity: `unreaped_wait` consumes the handle, and `unreaped_try_wait` consumes it
+  and gives it back only as `unreaped_running(handle)` while the child runs; `unreaped_ended(outcome)`
+  carries no handle. `child_signal` takes `!unreaped_child`, so the handle a spawn made cannot be
+  signalled once a wait has reaped its child: it no longer exists (`reject/unreaped-signal-after-wait`,
+  `reject/unreaped-signal-after-ended`). `unreaped_pid` gives the pid as `[p:pos] int p`.
+* **What the public constructor allows.** `unreaped_child_mk` is public (a datavtype's constructor
+  is), so a dependent can build a handle of any positive pid it has, as `pid_signal` takes any
+  positive pid: such a handle names one process and never a process group (kill(0, ...), kill(-n,
+  ...)) or every process (kill(-1, ...)), because the pid is positive in the type. What the types do
+  not rule out is a handle forged from a pid read (`unreaped_pid`) before the reap, then signalled
+  after it, when the kernel may have given the pid to another process; that is a deliberate act on a
+  pid, the same as `pid_signal` of it. A handle that cannot be forged needs an abstract type (an
+  `assume`) or a proof made by a cast, both refused here (a proof is proved, not fabricated).
 * **Research.** Rust's `Child::kill` keeps the status a wait has reaped and returns `Ok(())` without
   calling kill once the child is reaped (std's `process_unix.rs`: `if self.status.is_some() { return
   Ok(()) }`), and `Child::id` stays callable, so a pid taken before the wait can still be given to
   `libc::kill`. Go's `os.Process.Signal` answers `os.ErrProcessDone` once `Wait` has reaped the
   process (a done flag checked at run time), and on Linux since Go 1.23 it signals through a pidfd,
   which cannot name another process. Both are run-time states; here the state is the handle's type:
-  the reap spends the handle, so the signal cannot be written. A pidfd (Linux 5.3 and later only) is
+  the reap consumes the handle, so the signal cannot be written. A pidfd (Linux 5.3 and later only) is
   not used: the package is portable to macOS and the BSDs.
 * **Not done here**: an unreaped form of #119's `spawn_in_directory_proved` (it is in its own pull
   request) and moving the dependents (bats `with-env`) to the unreaped forms, each in a pull request

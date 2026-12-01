@@ -1,9 +1,0 @@
-[package]
-name = "unreaped_pid_not_its_view"
-kind = "bin"
-
-[dependencies]
-"array" = ""
-"list" = ""
-"process" = ""
-"result" = ""

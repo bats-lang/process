@@ -1,9 +1,0 @@
-[package]
-name = "unreaped_rebuilt_after_reap"
-kind = "bin"
-
-[dependencies]
-"array" = ""
-"list" = ""
-"process" = ""
-"result" = ""
