@@ -898,3 +898,110 @@ implement exec_inherit_env_with {lp}{np}{cs}{k} (nul | path, argv, extra) = let
   val () = $A.drop<byte>(fz_e, bv_e)
   val () = $A.free<byte>($A.thaw<byte>(fz_e))
 in e end
+
+(* ============================================================
+   Clocks (process#120, keyword: clock)
+   ============================================================ *)
+
+$UNSAFE begin
+%{#
+#ifndef _PROCESS_CLOCK_DEFINED
+#define _PROCESS_CLOCK_DEFINED
+#include <errno.h>
+#include <time.h>
+/* clock: clock_gettime of CLOCK_REALTIME (wall) or CLOCK_MONOTONIC, decoded
+   once: kind 0 read (tv_nsec in [0, 1e9)), 1 failed (errno in *error),
+   2 read with tv_nsec out of that range (both raw). */
+static int _proc_clock_read(int wall, long long *seconds, long long *nanoseconds, int *error) {
+  struct timespec now;
+  if (clock_gettime(wall ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now) != 0) {
+    *error = errno; return 1;
+  }
+  *seconds = (long long)now.tv_sec;
+  *nanoseconds = (long long)now.tv_nsec;
+  if (now.tv_nsec < 0 || now.tv_nsec >= 1000000000L) return 2;
+  return 0;
+}
+/* clock: kind 0's nanoseconds, in range by _proc_clock_read's decoding. */
+static int _proc_clock_nanoseconds(long long nanoseconds) { return (int)nanoseconds; }
+/* clock wait: nanosleep, resumed with what is left after EINTR; 0 or errno. */
+static int _proc_clock_wait(int seconds, int nanoseconds) {
+  struct timespec want, left;
+  want.tv_sec = seconds;
+  want.tv_nsec = nanoseconds;
+  while (nanosleep(&want, &left) != 0) {
+    if (errno != EINTR) return errno;
+    want = left;
+  }
+  return 0;
+}
+#endif
+%}
+end
+
+(* A reading of the monotonic clock (CLOCK_MONOTONIC: never set, never
+   stepped, from an unspecified start), each outcome its own constructor.
+   monotonic_at: seconds and nanoseconds (under 1000000000) since the start.
+   monotonic_failed: clock_gettime failed with that errno.
+   monotonic_unexpected: it answered nanoseconds outside [0, 1000000000),
+   kept raw with the seconds. Its own type, so it is never taken for a wall
+   reading. *)
+#pub datavtype monotonic_reading =
+  | {ns:nat | ns < 1000000000} monotonic_at of (llint, int ns)
+  | monotonic_failed of (int)
+  | monotonic_unexpected of (llint, llint)
+
+(* A reading of the wall clock (CLOCK_REALTIME: seconds since 1970-01-01
+   UTC, which the system may set or step), each outcome its own constructor,
+   as for monotonic_reading. *)
+#pub datavtype wall_reading =
+  | {ns:nat | ns < 1000000000} wall_at of (llint, int ns)
+  | wall_failed of (int)
+  | wall_unexpected of (llint, llint)
+
+(* The answer of a clock wait: the time has passed, or nanosleep failed
+   with that errno (an interruption by a signal is resumed, not a failure). *)
+#pub datavtype clock_wait_outcome =
+  | clock_waited of ()
+  | clock_wait_failed of (int)
+
+(* Reads the monotonic clock. *)
+#pub fn monotonic_now(): monotonic_reading
+
+(* Reads the wall clock. *)
+#pub fn wall_now(): wall_reading
+
+(* Waits for seconds and nanoseconds (under 1000000000) of time, the
+   arguments of nanosleep, so a wait it refuses (EINVAL) has no type. *)
+#pub fn clock_wait {s:nat}{ns:nat | ns < 1000000000}
+  (seconds: int s, nanoseconds: int ns): clock_wait_outcome
+
+implement monotonic_now() = let
+  var seconds: llint = 0LL
+  var nanoseconds: llint = 0LL
+  var error: int = 0
+  val kind = $UNSAFE begin $extfcall(int, "_proc_clock_read", 0, addr@seconds, addr@nanoseconds, addr@error) end
+in
+  if kind = 0 then monotonic_at(seconds, $UNSAFE begin
+    $extfcall([ns:nat | ns < 1000000000] int ns, "_proc_clock_nanoseconds", nanoseconds) end)
+  else if kind = 1 then monotonic_failed(error)
+  else monotonic_unexpected(seconds, nanoseconds)
+end
+
+implement wall_now() = let
+  var seconds: llint = 0LL
+  var nanoseconds: llint = 0LL
+  var error: int = 0
+  val kind = $UNSAFE begin $extfcall(int, "_proc_clock_read", 1, addr@seconds, addr@nanoseconds, addr@error) end
+in
+  if kind = 0 then wall_at(seconds, $UNSAFE begin
+    $extfcall([ns:nat | ns < 1000000000] int ns, "_proc_clock_nanoseconds", nanoseconds) end)
+  else if kind = 1 then wall_failed(error)
+  else wall_unexpected(seconds, nanoseconds)
+end
+
+implement clock_wait {s}{ns} (seconds, nanoseconds) = let
+  val e = $UNSAFE begin $extfcall(int, "_proc_clock_wait", seconds, nanoseconds) end
+in
+  if e = 0 then clock_waited() else clock_wait_failed(e)
+end

@@ -1,0 +1,4 @@
+function monotonic
+line 6
+pattern match is nonexhaustive:
+monotonic_unexpected(_, _)

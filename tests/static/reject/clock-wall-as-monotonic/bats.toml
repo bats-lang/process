@@ -1,0 +1,6 @@
+[package]
+name = "clock_wall_as_monotonic"
+kind = "bin"
+
+[dependencies]
+"process" = ""

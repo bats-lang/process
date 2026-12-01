@@ -1,0 +1,6 @@
+function main0
+line 12
+the dynamic expression cannot be assigned the type [S2Ecst(monotonic_reading)].
+mismatch of static terms (tyleq):
+The actual term is: S2Ecst(wall_reading)
+The needed term is: S2Ecst(monotonic_reading)
