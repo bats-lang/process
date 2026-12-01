@@ -105,6 +105,36 @@ stdout inherited, and ENOENT (2), EACCES (13) and E2BIG (7) returned with the pr
 case runs under valgrind (the success cases too: the C reads argv, extra and the merged environment right before execve), which finds no error or leak. bats `with-env` (bats-lang/bats#539)
 moves to it once it is published.
 
+## signal-send: a signal to a child or a pid, each answer its own constructor (#116)
+
+`child_signal(c, s)` and `pid_signal(pid, s)` send the signal `s` with kill(2) and answer a
+`signal_outcome`, a linear datatype matched with `case+`: `signal_sent()`, `signal_no_process()`
+(ESRCH), `signal_not_permitted()` (EPERM) and `signal_unexpected(errno)` (anything else: kill documents
+only EINVAL besides those two, and the types rule it out). New names; nothing is deprecated.
+
+* **The signal is a name, not a number** (`signal_name`: `signal_hangup`, `signal_interrupt`,
+  `signal_quit`, `signal_kill`, `signal_terminate`, `signal_user1`, `signal_user2`, `signal_stop`,
+  `signal_continue`): the numbers differ by platform (SIGUSR1 is 10 on Linux, 30 on macOS and the
+  BSDs), so the C maps a name's index (`[w:nat | w < 9]`, from the `case+`) to the platform's own macro
+  through a table of nine; no number is written in bats and no index can fall outside the table.
+* **pid > 0 in the type** (`{p:pos}`): kill(0, ...) signals this process group, kill(-n, ...) group n
+  and kill(-1, ...) every process this one may signal, so none of them can be named.
+* **Trusted, where it lives** (the C block): `_proc_signal` calls kill once and decodes its answer.
+  `child_signal` trusts the child's pid as `child_wait` does: `child_mk` is a public constructor, so a
+  forged `child_mk(n)` with n <= 0 would reach kill as a group or every process; spawn makes a child
+  only with a pid > 0. A child reaped by `child_try_wait_outcome` keeps its handle, so a signal after
+  that names a pid that may be another process's by then; signal before the wait that reaps.
+* **Tested** (`tests/dynamic/signalsend`, valgrind): for each trappable name a `/bin/sh` child traps
+  that one signal with its own exit code, writes two bytes, and is signalled once they are read, so a
+  name mapped to another signal fails (shown by a mutant that swapped SIGUSR1 and SIGUSR2); SIGKILL
+  ends a child with signal 9; `signal_stop` leaves the child in state T (read with `ps`) and
+  `signal_continue` runs its CONT trap; a pid no process has (2000000000) is `signal_no_process` by
+  both forms; pid 1 with SIGCONT is `signal_not_permitted` for a user other than root and
+  `signal_sent` for root (SIGCONT does nothing to a running process), the uid read with `id -u`.
+  `signal_unexpected` has no real call that makes it. `tests/static`: `accept/signal-all`,
+  `reject/signal-outcome-not-matched` (EPERM left out of a match), `reject/signal-pid-not-positive`
+  (pid 0).
+
 ## spawn-directory: a spawn in a working directory (#118)
 
 `spawn_in_directory_proved(nul, directory_nul | path, directory, argv, extra, stdin, stdout, stderr)` is
