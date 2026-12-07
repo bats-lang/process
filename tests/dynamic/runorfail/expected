@@ -1,0 +1,12 @@
+ok: one
+process-run-or-fail-nowhere a failed: could not be started, errno 2 (No such file or directory)
+it wrote nothing to standard error
+next step: check that the program is installed, executable and on PATH
+sh -c echo out; printf oops >&2; exit 3 failed: exited with status 3
+its standard error:
+oops
+next step: read its standard error above and fix what it names
+sh -c echo going >&2; kill -9 $$ failed: was killed by signal 9
+its standard error:
+going
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
