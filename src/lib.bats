@@ -1468,6 +1468,28 @@ end
    output:" and its lines, or a line that it wrote none. *)
 #pub fn run_failure_with_output_message (f: run_failure_with_output): $B.sized_rope
 
+(* run-status (process#137): an exit of any status, status 0 included, with the
+   stdout and the stderr the run wrote: an answer, not a failure. *)
+#pub datavtype run_exit =
+  | run_exit_mk of (int, $B.sized_rope, $B.sized_rope)
+
+(* run-status: run_or_fail with every exit an answer, as Python's subprocess.run
+   without check, Rust's Command::output and Go's ExitError are: the status
+   and what it wrote, for an exit of any status, and the failure only for a
+   run that did not exit (could not be started, ended by a signal, a wait or a
+   read that failed, a status that is neither), which run_failure_message says;
+   an exit is never a run_failure. The same run as run_or_fail and
+   run_or_fail_keeping_output, which are this call with an exit other than 0
+   made a failure. Calls spawn_inherit_env_unreaped and unreaped_wait and
+   leaves them and run_or_fail unchanged. Tested by the $UNITTEST.run block at
+   the end of this file, tests/dynamic/runstatus (valgrind) and tests/static
+   accept/run-exit-all, reject/run-exit-not-freed. *)
+#pub fn run_status {sn:nat | sn < $B.BUILDER_CAP}
+  (program: string sn, arguments: $L.listv(arg_entry)): $R.result(run_exit, run_failure)
+
+(* run-status: frees a run_exit, its stdout and its stderr *)
+#pub fn run_exit_free (e: run_exit): void
+
 (* run-or-fail-directory (process#132): how a run in a directory did not
    succeed. run_directory_not_entered: the child could not enter the directory,
    chdir's errno (ENOENT for a missing one, ENOTDIR for a file); nothing ran.
@@ -1618,12 +1640,17 @@ fn _outcome_free (outcome: child_outcome): void =
   | ~child_wait_failed(_) => ()
   | ~child_wait_unexpected(_) => ()
 
-(* run-or-fail: the answer of a run whose streams were read, from how the
-   reading ended and how the child ended: its stdout for an exit of 0, and
-   kept in the failure of every other end, as much of it as was read
-   (process#133) *)
-fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome,
-  output: $B.sized_rope, errors: $B.sized_rope): $R.result($B.sized_rope, run_failure_with_output) =
+(* run-status: a run that exited, with any status, before it is told a success
+   or a failure: the command, the status, the stdout and the stderr *)
+datavtype _exited =
+  | _exited_mk of ($B.sized_rope, int, $B.sized_rope, $B.sized_rope)
+
+(* run-or-fail: how a run whose streams were read ended, from how the reading
+   ended and how the child ended: an exit of any status, or the failure of every
+   other end, with as much of its stdout as was read (process#133). The one
+   place that tells an exit from the rest, for run_status and run_or_fail. *)
+fn _ended_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome,
+  output: $B.sized_rope, errors: $B.sized_rope): $R.result(_exited, run_failure_with_output) =
   case+ drained of
   | ~_drain_failed(errno) => let
       val () = _outcome_free(outcome)
@@ -1635,12 +1662,7 @@ fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome
       val () = _outcome_free(outcome)
     in $R.err(run_failure_with_output_mk(command, run_output_unexpected(kind), output, errors)) end
   | ~_drained_all() => (case+ outcome of
-      | ~child_exited(status) =>
-        if status = 0 then let
-          val () = _rope_free(command)
-          val () = _rope_free(errors)
-        in $R.ok(output) end
-        else $R.err(run_failure_with_output_mk(command, run_exited(status), output, errors))
+      | ~child_exited(status) => $R.ok(_exited_mk(command, status, output, errors))
       | ~child_signaled(signal) =>
         $R.err(run_failure_with_output_mk(command, run_signaled(signal), output, errors))
       | ~child_wait_failed(errno) =>
@@ -1648,16 +1670,38 @@ fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome
       | ~child_wait_unexpected(status) =>
         $R.err(run_failure_with_output_mk(command, run_wait_unexpected(status), output, errors)))
 
+(* run-or-fail: the answer of a run that ended: its stdout for an exit of 0, and
+   kept in the failure of every other end, an exit with a status among them *)
+fn _answered (ended: $R.result(_exited, run_failure_with_output))
+  : $R.result($B.sized_rope, run_failure_with_output) =
+  case+ ended of
+  | ~$R.err(failure) => $R.err(failure)
+  | ~$R.ok(exited) => let
+      val+ ~_exited_mk(command, status, output, errors) = exited
+    in
+      if status = 0 then let
+        val () = _rope_free(command)
+        val () = _rope_free(errors)
+      in $R.ok(output) end
+      else $R.err(run_failure_with_output_mk(command, run_exited(status), output, errors))
+    end
+
+fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome,
+  output: $B.sized_rope, errors: $B.sized_rope): $R.result($B.sized_rope, run_failure_with_output) =
+  _answered(_ended_of(command, drained, outcome, output, errors))
+
 (* run-or-fail: a failure without the stdout it kept, the run_failure of
    run_or_fail *)
+fn _failure_without_output (failure: run_failure_with_output): run_failure = let
+  val+ ~run_failure_with_output_mk(command, ending, output, errors) = failure
+  val () = _rope_free(output)
+in run_failure_mk(command, ending, errors) end
+
 fn _without_output (answer: $R.result($B.sized_rope, run_failure_with_output))
   : $R.result($B.sized_rope, run_failure) =
   case+ answer of
   | ~$R.ok(output) => $R.ok(output)
-  | ~$R.err(failure) => let
-      val+ ~run_failure_with_output_mk(command, ending, output, errors) = failure
-      val () = _rope_free(output)
-    in $R.err(run_failure_mk(command, ending, errors)) end
+  | ~$R.err(failure) => $R.err(_failure_without_output(failure))
 
 (* run-or-fail: reads both pipes of a child to their ends and closes them *)
 fn _read_both (output_end: pipe_end(true), error_end: pipe_end(true))
@@ -1672,7 +1716,10 @@ fn _read_both (output_end: pipe_end(true), error_end: pipe_end(true))
   val () = pipe_end_close(error_end)
 in @(output, errors, drained) end
 
-implement run_or_fail_keeping_output {sn} (program, arguments) = let
+(* run-or-fail: the run itself, for each call that answers it: spawned,
+   its streams read, waited for, and told an exit or not *)
+fn _run_ended {sn:nat | sn < $B.BUILDER_CAP}
+  (program: string sn, arguments: $L.listv(arg_entry)): $R.result(_exited, run_failure_with_output) = let
   val command = $B.sized_rope_create()
   val () = $B.sized_rope_bput(command, program)
   val arguments = _arguments_shown(command, arguments)
@@ -1693,11 +1740,34 @@ in
       val+ ~spawned_mk(child, input, output_end, error_end) = started
       val () = pipe_end_close(input)
       val @(output, errors, drained) = _read_both(output_end, error_end)
-    in _answer_of(command, drained, unreaped_wait(child), output, errors) end
+    in _ended_of(command, drained, unreaped_wait(child), output, errors) end
 end
+
+implement run_or_fail_keeping_output {sn} (program, arguments) =
+  _answered(_run_ended(program, arguments))
 
 implement run_or_fail {sn} (program, arguments) =
   _without_output(run_or_fail_keeping_output(program, arguments))
+
+(* run-status: the answer of a run that ended: the exit of any status, or the
+   failure of a run that did not exit, without the stdout (run_failure holds none) *)
+fn _status_answered (ended: $R.result(_exited, run_failure_with_output))
+  : $R.result(run_exit, run_failure) =
+  case+ ended of
+  | ~$R.err(failure) => $R.err(_failure_without_output(failure))
+  | ~$R.ok(exited) => let
+      val+ ~_exited_mk(command, status, output, errors) = exited
+      val () = _rope_free(command)
+    in $R.ok(run_exit_mk(status, output, errors)) end
+
+implement run_status {sn} (program, arguments) =
+  _status_answered(_run_ended(program, arguments))
+
+implement run_exit_free (e) = let
+  val+ ~run_exit_mk(_, output, errors) = e
+  val () = _rope_free(output)
+  val () = _rope_free(errors)
+in end
 
 (* run-or-fail: " errno <n> (<strerror>)" *)
 fn _put_errno (message: !$B.sized_rope, errno: int): void = let
@@ -2292,5 +2362,71 @@ fn test_run_keeping_output_in_directory_wait_failed (): bool =
       _answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
         _test_rope("out\n"), _test_rope("late\n"))),
     "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard output:\nout\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
+
+(* run-status (process#137): an exit of any status is an answer, with the stdout
+   and the stderr; each run that did not exit is the failure run_failure_message
+   says, compared whole *)
+fn _test_exit_is {so:nat | so < $B.BUILDER_CAP}{se:nat | se < $B.BUILDER_CAP}
+  (answer: $R.result(run_exit, run_failure), status: int, out: string so, err: string se): bool =
+  case+ answer of
+  | ~$R.ok(exited) => let
+      val+ ~run_exit_mk(got, output, errors) = exited
+      val same_output = _test_rope_is(output, out)
+      val same_errors = _test_rope_is(errors, err)
+    in got = status && same_output && same_errors end
+  | ~$R.err(failure) => _test_rope_is(run_failure_message(failure), "")
+
+fn _test_status_says {sn:nat | sn < $B.BUILDER_CAP}
+  (answer: $R.result(run_exit, run_failure), text: string sn): bool =
+  case+ answer of
+  | ~$R.ok(exited) => let val () = run_exit_free(exited) in false end
+  | ~$R.err(failure) => _test_rope_is(run_failure_message(failure), text)
+
+fn test_run_status_exit_0 (): bool =
+  _test_exit_is(run_status("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("printf out; printf err >&2"), $L.list_vt_nil()))),
+    0, "out", "err")
+
+fn test_run_status_exit_1 (): bool =
+  _test_exit_is(run_status("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("printf one; printf oops >&2; exit 1"), $L.list_vt_nil()))),
+    1, "one", "oops")
+
+fn test_run_status_exit_255 (): bool =
+  _test_exit_is(run_status("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("printf last; printf bad >&2; exit 255"), $L.list_vt_nil()))),
+    255, "last", "bad")
+
+fn test_run_status_not_started (): bool =
+  _test_status_says(run_status("process-run-or-fail-nowhere",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_run_status_signaled (): bool =
+  _test_status_says(run_status("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("echo going >&2; kill -9 $$"), $L.list_vt_nil()))),
+    "sh -c echo going >&2; kill -9 $$ failed: was killed by signal 9\nits standard error:\ngoing\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
+
+(* the kinds no real run here gives, through the answer run_status makes *)
+fn test_run_status_wait_failed (): bool =
+  _test_status_says(_status_answered(_ended_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+      _test_rope("out\n"), _test_rope("late\n"))),
+    "sh -c true failed: could not be waited for, errno 10 (No child processes)\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
+
+fn test_run_status_wait_unexpected (): bool =
+  _test_status_says(_status_answered(_ended_of(_test_rope("sh -c true"), _drained_all(), child_wait_unexpected(4991),
+      _test_rope(""), _test_rope("half"))),
+    "sh -c true failed: waitpid answered status 4991, which is neither an exit nor a signal\nits standard error:\nhalf\nnext step: file a bug against bats-lang/process with this message\n")
+
+fn test_run_status_output_failed (): bool =
+  _test_status_says(_status_answered(_ended_of(_test_rope("sh -c true"), _drain_failed(9), child_exited(3),
+      _test_rope("out\n"), _test_rope(""))),
+    "sh -c true failed: its output could not be read, errno 9 (Bad file descriptor)\nit wrote nothing to standard error\nnext step: its output is lost: check this process's limits (open files, memory), then run it again\n")
+
+(* an exit is an answer whatever else the run_or_fail forms make of it *)
+fn test_run_status_exit_through_answer (): bool =
+  _test_exit_is(_status_answered(_ended_of(_test_rope("sh -c true"), _drained_all(), child_exited(126),
+      _test_rope("o"), _test_rope("e"))),
+    126, "o", "e")
 
 end
