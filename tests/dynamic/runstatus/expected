@@ -1,0 +1,11 @@
+exit 0 stdout [out] stderr [err]
+exit 1 stdout [one] stderr [oops]
+exit 255 stdout [last] stderr [bad]
+exit 126 stdout [] stderr []
+process-run-or-fail-nowhere a failed: could not be started, errno 2 (No such file or directory)
+it wrote nothing to standard error
+next step: check that the program is installed, executable and on PATH
+sh -c echo partial; echo going >&2; kill -9 $$ failed: was killed by signal 9
+its standard error:
+going
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
