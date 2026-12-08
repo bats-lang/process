@@ -1,0 +1,4 @@
+function describe
+line 10
+pattern match is nonexhaustive:
+run_directory_not_entered(_)

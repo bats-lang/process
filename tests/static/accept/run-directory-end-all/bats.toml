@@ -1,0 +1,9 @@
+[package]
+name = "run_directory_end_all"
+kind = "bin"
+
+[dependencies]
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""
