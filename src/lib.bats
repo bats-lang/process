@@ -2723,4 +2723,21 @@ fn test_status_in_bytes_signaled (): bool =
   _test_status_directory_says(_test_status_in_bytes("/", "", "sh", _test_shell("echo going >&2; kill -9 $$")),
     "sh -c echo going >&2; kill -9 $$ failed in /: was killed by signal 9\nits standard error:\ngoing\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
 
+fn test_keeping_in_bytes_exit_125 (): bool =
+  _test_keeping_directory_says(_test_keeping_in_bytes("/", "", "sh", _test_shell("echo out; echo oops >&2; exit 125")),
+    "sh -c echo out; echo oops >&2; exit 125 failed in /: exited with status 125\nits standard output:\nout\nits standard error:\noops\nnext step: read its standard error above and fix what it names\n")
+
+fn test_keeping_in_bytes_exit_127 (): bool =
+  _test_keeping_directory_says(_test_keeping_in_bytes("/", "", "sh", _test_shell("echo out; exit 127")),
+    "sh -c echo out; exit 127 failed in /: exited with status 127\nits standard output:\nout\nit wrote nothing to standard error\nnext step: read its standard error above and fix what it names\n")
+
+fn test_status_in_bytes_exit_126 (): bool =
+  case+ _test_status_in_bytes("/", "", "sh", _test_shell("pwd -P; printf bad >&2; exit 126")) of
+  | ~$R.ok(exited) => let
+      val+ ~run_exit_mk(status, output, errors) = exited
+      val same_output = _test_rope_is(output, "/\n")
+      val same_errors = _test_rope_is(errors, "bad")
+    in status = 126 && same_output && same_errors end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), "")
+
 end
