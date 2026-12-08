@@ -1,0 +1,37 @@
+ok: one
+process-run-or-fail-nowhere a failed: could not be started, errno 2 (No such file or directory)
+it wrote nothing to standard output
+it wrote nothing to standard error
+next step: check that the program is installed, executable and on PATH
+sh -c echo out; printf oops >&2; exit 3 failed: exited with status 3
+its standard output:
+out
+its standard error:
+oops
+next step: read its standard error above and fix what it names
+sh -c printf usage; exit 2 failed: exited with status 2
+its standard output:
+usage
+it wrote nothing to standard error
+next step: read its standard error above and fix what it names
+sh -c echo partial; echo going >&2; kill -9 $$ failed: was killed by signal 9
+its standard output:
+partial
+its standard error:
+going
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
+sh -c echo ran failed in process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)
+it wrote nothing to standard output
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered
+sh -c pwd -P; printf oops >&2; exit 4 failed in /: exited with status 4
+its standard output:
+/
+its standard error:
+oops
+next step: read its standard error above and fix what it names
+sh -c echo partial; kill -9 $$ failed in /: was killed by signal 9
+its standard output:
+partial
+it wrote nothing to standard error
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
