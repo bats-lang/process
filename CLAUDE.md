@@ -291,38 +291,3 @@ from `CLOCK_MONOTONIC`, each fail it. Not run by a test: the failed and unexpect
 real call gives them) and the resume after a signal. `accept/clock-all` matches every constructor and
 takes the nanoseconds where under 1000000000 is needed; `reject/clock-reading-not-matched` leaves
 `monotonic_unexpected` out and `clock-nanoseconds-past-second` needs less than the type gives.
-
-## run-or-fail: run a command, take its stdout or one failure that says itself (#130)
-
-For a tool that is in effect a shell script: `run_or_fail(program, arguments)` runs the program (a name
-without '/' looked up on PATH; the program is argv[0]) with the parent's environment, stdin `/dev/null`,
-and stdout and stderr read together (`poll`, so a child that fills one pipe while the other is read does
-not block), waits for it, and answers `$R.result(sized_rope, run_failure)`: its stdout for an exit of 0,
-else `run_failure_mk(command, run_end, stderr)`, the command (program and arguments joined by spaces), how
-it ended and what it wrote to stderr. `run_end` has a constructor for each kind: `run_not_started(errno)`,
-`run_exited(status)`, `run_signaled(signal)`, `run_wait_failed(errno)`, `run_wait_unexpected(raw status)`,
-and two for the reading of its streams, which a pipe read can give and which are never folded into the
-others: `run_output_failed(errno)` (poll or read) and `run_output_too_long()` (stdout and stderr together
-over 1073741824 bytes, which an `int` counts; the bound is the drain's metric). `run_failure_message`
-is the one renderer: `<command> failed: <what>`, the stderr under `its standard error:` (a newline added
-when it lacks one) or `it wrote nothing to standard error`, then `next step: <step>`; what and step are
-each a `case+` over `run_end`, so a kind added without words or a step does not type-check. Nothing
-existing changed: it is built on `spawn_inherit_env_unreaped` and `unreaped_wait`, and maps
-`child_outcome` in one total match (`_answer_of`). Trusted: the C `_proc_read_ready` (one poll and one
-read; the count it answers is at most the buffer).
-
-Research: Python's `subprocess.run(check=True)` raises `CalledProcessError(returncode, cmd, output,
-stderr)` ("Command '...' returned non-zero exit status N." / "died with <Signals.SIGKILL: 9>."), a
-program not found being an `OSError` apart; Go's `Cmd.Output()` gives `*exec.Error` for a program not
-found and `*ExitError` ("exit status N" / "signal: killed") carrying the captured stderr; Rust xshell's
-`cmd!(..).read()` gives one `xshell::Error` ("command exited with non-zero code `cmd`: N", "command was
-terminated by a signal", "command not found"). Each carries the command and the end; Go's carries stderr.
-Here one value carries all three and every kind, and the message adds the next step.
-
-Tested (`bats test`, the `$UNITTEST.run` block of `src/lib.bats`): the stdout of a success; 200000 bytes of
-stderr before 300000 of stdout (a read of stdout alone hangs); and the whole message of each kind: a program
-found nowhere on PATH, `exit 3`, `kill -9 $$`, and through `_answer_of` (no real run gives them)
-`child_wait_failed(10)`, `child_wait_unexpected(4991)` (a stderr without its newline), a failed read and an
-output too long. A mutant that deletes the handling of each kind (its mapping, its words, its step) fails it
-(the pull request shows the run). `tests/dynamic/runorfail` runs the real kinds under valgrind;
-`tests/static`: `accept/run-end-all`, `reject/run-end-not-matched`.

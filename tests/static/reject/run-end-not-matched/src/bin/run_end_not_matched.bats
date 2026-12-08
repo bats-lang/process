@@ -13,6 +13,7 @@ fn describe (e: $P.run_end): int =
   | ~$P.run_wait_failed(n) => ~n
   | ~$P.run_wait_unexpected(n) => ~n
   | ~$P.run_output_failed(n) => ~n
+  | ~$P.run_output_unexpected(n) => n
 
 implement main0 () = let
   val n = (case+ $P.run_or_fail("true", $L.list_vt_nil{$P.arg_entry}()) of

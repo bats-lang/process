@@ -1381,8 +1381,11 @@ $UNSAFE begin
 /* run-or-fail: waits (poll) until the child's stdout (output_fd) or stderr
    (error_fd) can be read, a stream that has ended being < 0 (poll skips it),
    and reads once from it into buf[0, len): the count, 0 when that stream
-   ended. *stream is 0 for stdout, 1 for stderr, 2 when poll or read failed
-   (the errno in *error, the count 0). Both are retried on EINTR. */
+   ended. The kind (*stream) is 0 for stdout, 1 for stderr, 2 when poll or
+   read failed (the errno in *error, the count 0); _read_ready decodes it once.
+   Both calls are retried on EINTR. Trusted: the count is at most len, and buf
+   holds len bytes. poll, not a thread per stream (Go) or Python's
+   communicate: one process, no threads, POSIX on Linux, macOS and the BSDs. */
 static int _proc_read_ready(int output_fd, int error_fd, char *buf, int len,
                             int *stream, int *error) {
   struct pollfd fds[2];
@@ -1408,7 +1411,9 @@ end
    signal that ended it. run_wait_failed: waitpid's errno. run_wait_unexpected:
    the raw status waitpid answered, neither an exit nor a signal.
    run_output_failed: poll or read of its stdout or stderr failed, the errno.
-   run_output_too_long: it wrote more than _OUTPUT_MAX bytes to them, together. *)
+   run_output_too_long: it wrote more than _OUTPUT_MAX bytes to them, together.
+   run_output_unexpected: the C that reads them answered a kind that is none of
+   stdout, stderr or a failure, kept raw. *)
 #pub datavtype run_end =
   | run_not_started of (int)
   | run_exited of (int)
@@ -1417,6 +1422,7 @@ end
   | run_wait_unexpected of (int)
   | run_output_failed of (int)
   | run_output_too_long of ()
+  | run_output_unexpected of (int)
 
 (* run-or-fail: the error of run_or_fail: the command (the program and its
    arguments, joined by spaces), how it ended, and what it wrote to stderr. *)
@@ -1427,7 +1433,11 @@ end
    with the arguments (the program is added before them as argv[0]), the
    parent's environment, stdin /dev/null, and stdout and stderr read until
    both end; then waits for it. Its stdout when it exited with status 0, else
-   the failure (run_failure_message says it). Detail in CLAUDE.md. *)
+   the failure (run_failure_message says it). Added beside the spawn and wait
+   API, which it calls (spawn_inherit_env_unreaped, unreaped_wait) and leaves
+   unchanged. Tested by the $UNITTEST.run block at the end of this file (bats
+   test), tests/dynamic/runorfail (valgrind) and tests/static accept/run-end-all,
+   reject/run-end-not-matched. *)
 #pub fn run_or_fail {sn:nat | sn < $B.BUILDER_CAP}
   (program: string sn, arguments: $L.listv(arg_entry)): $R.result($B.sized_rope, run_failure)
 
@@ -1437,7 +1447,8 @@ end
 #pub fn run_failure_message (f: run_failure): $B.sized_rope
 
 (* run-or-fail: the bytes read from a child's stream at a time, and the most
-   its stdout and stderr may hold together (an int counts them) *)
+   its stdout and stderr may hold together: the bytes read are an int, and the
+   bound is _drain's termination metric *)
 #define _READ_SIZE 65536
 #define _OUTPUT_MAX 1073741824
 
@@ -1462,6 +1473,28 @@ datavtype _drained =
   | _drained_all of ()
   | _drain_failed of (int)
   | _drain_too_long of ()
+  | _drain_unexpected of (int)
+
+(* run-or-fail: one answer of _proc_read_ready, decoded once: count bytes of
+   stdout or of stderr (0: that stream ended), poll or read failed with the
+   errno, or a kind that is none of these, raw *)
+datavtype _ready =
+  | {k:nat | k <= _READ_SIZE} _ready_output of (int k)
+  | {k:nat | k <= _READ_SIZE} _ready_errors of (int k)
+  | _ready_failed of (int)
+  | _ready_unexpected of (int)
+
+fn _read_ready {l:agz} (buffer: !$A.arr(byte, l, _READ_SIZE), output_fd: int, error_fd: int): _ready = let
+  var stream: int = 0
+  var error: int = 0
+  val count = $UNSAFE begin $extfcall([k:nat | k <= _READ_SIZE] int k, "_proc_read_ready",
+    output_fd, error_fd, $UNSAFE.castvwtp1{ptr}(buffer), _READ_SIZE, addr@stream, addr@error) end
+in
+  if stream = 0 then _ready_output(count)
+  else if stream = 1 then _ready_errors(count)
+  else if stream = 2 then _ready_failed(error)
+  else _ready_unexpected(stream)
+end
 
 (* run-or-fail: reads the child's stdout into output and its stderr into
    errors until both end (a stream that ended is -1, which poll skips), so
@@ -1472,24 +1505,25 @@ fun _drain {l:agz}{open:nat}{read:nat | read <= _OUTPUT_MAX} .<_OUTPUT_MAX - rea
   (buffer: $A.arr(byte, l, _READ_SIZE), output_fd: int, error_fd: int, open: int open, read: int read,
    output: !$B.sized_rope, errors: !$B.sized_rope): @($A.arr(byte, l, _READ_SIZE), _drained) =
   if open = 0 then @(buffer, _drained_all())
-  else let
-    var stream: int = 0
-    var error: int = 0
-    val count = $UNSAFE begin $extfcall([k:nat | k <= _READ_SIZE] int k, "_proc_read_ready",
-      output_fd, error_fd, $UNSAFE.castvwtp1{ptr}(buffer), _READ_SIZE, addr@stream, addr@error) end
-  in
-    if stream = 2 then @(buffer, _drain_failed(error))
-    else if count = 0 then
-      (if stream = 0 then _drain(buffer, ~1, error_fd, open - 1, read, output, errors)
-       else _drain(buffer, output_fd, ~1, open - 1, read, output, errors))
-    else if read + count > _OUTPUT_MAX then @(buffer, _drain_too_long())
-    else let
-      val @(frozen, view) = $A.freeze<byte>(buffer)
-      val () = (if stream = 0 then $B.sized_rope_copy(output, view, 0, count)
-        else $B.sized_rope_copy(errors, view, 0, count))
-      val () = $A.drop<byte>(frozen, view)
-    in _drain($A.thaw<byte>(frozen), output_fd, error_fd, open, read + count, output, errors) end
-  end
+  else (case+ _read_ready(buffer, output_fd, error_fd) of
+    | ~_ready_failed(errno) => @(buffer, _drain_failed(errno))
+    | ~_ready_unexpected(kind) => @(buffer, _drain_unexpected(kind))
+    | ~_ready_output(count) =>
+      if count = 0 then _drain(buffer, ~1, error_fd, open - 1, read, output, errors)
+      else if read + count > _OUTPUT_MAX then @(buffer, _drain_too_long())
+      else let
+        val @(frozen, view) = $A.freeze<byte>(buffer)
+        val () = $B.sized_rope_copy(output, view, 0, count)
+        val () = $A.drop<byte>(frozen, view)
+      in _drain($A.thaw<byte>(frozen), output_fd, error_fd, open, read + count, output, errors) end
+    | ~_ready_errors(count) =>
+      if count = 0 then _drain(buffer, output_fd, ~1, open - 1, read, output, errors)
+      else if read + count > _OUTPUT_MAX then @(buffer, _drain_too_long())
+      else let
+        val @(frozen, view) = $A.freeze<byte>(buffer)
+        val () = $B.sized_rope_copy(errors, view, 0, count)
+        val () = $A.drop<byte>(frozen, view)
+      in _drain($A.thaw<byte>(frozen), output_fd, error_fd, open, read + count, output, errors) end)
 
 (* run-or-fail: the raw descriptor of a pipe's end *)
 fn _pipe_raw (p: !pipe_end(true)): int = let
@@ -1522,6 +1556,10 @@ fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome
       val () = _outcome_free(outcome)
       val () = _rope_free(output)
     in $R.err(run_failure_mk(command, run_output_too_long(), errors)) end
+  | ~_drain_unexpected(kind) => let
+      val () = _outcome_free(outcome)
+      val () = _rope_free(output)
+    in $R.err(run_failure_mk(command, run_output_unexpected(kind), errors)) end
   | ~_drained_all() => (case+ outcome of
       | ~child_exited(status) =>
         if status = 0 then let
@@ -1617,6 +1655,10 @@ fn _put_what (message: !$B.sized_rope, ending: !run_end): void =
       val () = $B.sized_rope_bput(message, "it wrote more than ")
       val () = _put_number(message, _OUTPUT_MAX)
     in $B.sized_rope_bput(message, " bytes to stdout and stderr together") end
+  | run_output_unexpected(kind) => let
+      val () = $B.sized_rope_bput(message, "the reading of its output answered kind ")
+      val () = _put_number(message, kind)
+    in $B.sized_rope_bput(message, ", which is none of stdout, stderr or a failure") end
 
 (* run-or-fail: the step to take, for each kind *)
 fn _put_step (message: !$B.sized_rope, ending: !run_end): void =
@@ -1635,6 +1677,8 @@ fn _put_step (message: !$B.sized_rope, ending: !run_end): void =
     $B.sized_rope_bput(message, "its output is lost: check this process's limits (open files, memory), then run it again")
   | run_output_too_long() =>
     $B.sized_rope_bput(message, "have it write its output to a file, and read the file")
+  | run_output_unexpected(_) =>
+    $B.sized_rope_bput(message, "file a bug against bats-lang/process with this message (_proc_read_ready)")
 
 (* run-or-fail: a kind of end, once said *)
 fn _run_end_free (ending: run_end): void =
@@ -1646,6 +1690,7 @@ fn _run_end_free (ending: run_end): void =
   | ~run_wait_unexpected(_) => ()
   | ~run_output_failed(_) => ()
   | ~run_output_too_long() => ()
+  | ~run_output_unexpected(_) => ()
 
 (* run-or-fail: the bytes the chunks hold *)
 fun _chunks_size {k:nat} .<k>. (chunks: !$B.rope_sized_list(k)): int =
@@ -1791,6 +1836,36 @@ fn test_run_or_fail_reads_both_pipes (): bool =
     in size = 300000 end
   | ~$R.err(failure) => _test_rope_is(run_failure_message(failure), "")
 
+(* the mirror: 300000 bytes of stdout before 200000 of stderr, so a read of
+   stderr alone until its end would never return either *)
+fn test_run_or_fail_reads_both_pipes_mirror (): bool =
+  case+ run_or_fail("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2"),
+      $L.list_vt_nil()))) of
+  | ~$R.ok(output) => let
+      val chunks = $B.sized_rope_chunks(output)
+      val size = _chunks_size(chunks)
+      val () = $B.rope_sized_list_free(chunks)
+    in size = 300000 end
+  | ~$R.err(failure) => _test_rope_is(run_failure_message(failure), "")
+
+(* _drain over a descriptor no file has: poll answers POLLNVAL, the read
+   EBADF (9), which is _drain_failed(9) *)
+fn test_run_or_fail_drain_read_fails (): bool = let
+  val output = $B.sized_rope_create()
+  val errors = $B.sized_rope_create()
+  val @(buffer, drained) = _drain($A.alloc<byte>(_READ_SIZE), 987654, ~1, 1, 0, output, errors)
+  val () = $A.free<byte>(buffer)
+  val () = _rope_free(output)
+  val () = _rope_free(errors)
+in
+  case+ drained of
+  | ~_drain_failed(errno) => errno = 9
+  | ~_drained_all() => false
+  | ~_drain_too_long() => false
+  | ~_drain_unexpected(_) => false
+end
+
 fn test_run_or_fail_not_started (): bool =
   _test_failure_says(run_or_fail("process-run-or-fail-nowhere",
       $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
@@ -1826,5 +1901,10 @@ fn test_run_or_fail_output_too_long (): bool =
   _test_failure_says(_answer_of(_test_rope("sh -c true"), _drain_too_long(), child_exited(0),
       _test_rope("out\n"), _test_rope("much\n")),
     "sh -c true failed: it wrote more than 1073741824 bytes to stdout and stderr together\nits standard error:\nmuch\nnext step: have it write its output to a file, and read the file\n")
+
+fn test_run_or_fail_output_unexpected (): bool =
+  _test_failure_says(_answer_of(_test_rope("sh -c true"), _drain_unexpected(7), child_exited(0),
+      _test_rope(""), _test_rope("")),
+    "sh -c true failed: the reading of its output answered kind 7, which is none of stdout, stderr or a failure\nit wrote nothing to standard error\nnext step: file a bug against bats-lang/process with this message (_proc_read_ready)\n")
 
 end
