@@ -1459,7 +1459,7 @@ end
    start holds none. The same run as run_or_fail, which is this call with the
    stdout dropped from a failure. Tested by the $UNITTEST.run block at the end
    of this file, tests/dynamic/runorfailkeep (valgrind) and tests/static
-   accept/run-keeping-end-all, reject/run-keeping-end-not-matched. *)
+   accept/run-keeping-end-all, reject/run-keeping-output-not-freed. *)
 #pub fn run_or_fail_keeping_output {sn:nat | sn < $B.BUILDER_CAP}
   (program: string sn, arguments: $L.listv(arg_entry)): $R.result($B.sized_rope, run_failure_with_output)
 
