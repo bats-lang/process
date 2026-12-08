@@ -1,0 +1,9 @@
+[package]
+name = "run_keeping_output_not_freed"
+kind = "bin"
+
+[dependencies]
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""

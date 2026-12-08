@@ -1,0 +1,10 @@
+[package]
+name = "runorfailkeep"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""

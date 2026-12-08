@@ -1446,6 +1446,28 @@ end
    <step>", a line. Each kind has its own words and its own step. *)
 #pub fn run_failure_message (f: run_failure): $B.sized_rope
 
+(* run-or-fail-keeping-output (process#133): the error of
+   run_or_fail_keeping_output: the command, how it ended, what it wrote to
+   stdout, and what it wrote to stderr. run_failure is unchanged (the overlap
+   rule) and this is the value beside it that holds the stdout too. *)
+#pub datavtype run_failure_with_output =
+  | run_failure_with_output_mk of ($B.sized_rope, run_end, $B.sized_rope, $B.sized_rope)
+
+(* run-or-fail-keeping-output: run_or_fail whose failure holds the stdout the
+   run wrote before it ended, whatever the end (an exit with a status, a
+   signal, a wait that failed, a reading that failed); a program that could not
+   start holds none. The same run as run_or_fail, which is this call with the
+   stdout dropped from a failure. Tested by the $UNITTEST.run block at the end
+   of this file, tests/dynamic/runorfailkeep (valgrind) and tests/static
+   accept/run-keeping-end-all, reject/run-keeping-end-not-matched. *)
+#pub fn run_or_fail_keeping_output {sn:nat | sn < $B.BUILDER_CAP}
+  (program: string sn, arguments: $L.listv(arg_entry)): $R.result($B.sized_rope, run_failure_with_output)
+
+(* run-or-fail-keeping-output: the message of a failure, as run_failure_message's
+   with the stdout under its own heading before the stderr: "its standard
+   output:" and its lines, or a line that it wrote none. *)
+#pub fn run_failure_with_output_message (f: run_failure_with_output): $B.sized_rope
+
 (* run-or-fail-directory (process#132): how a run in a directory did not
    succeed. run_directory_not_entered: the child could not enter the directory,
    chdir's errno (ENOENT for a missing one, ENOTDIR for a file); nothing ran.
@@ -1480,6 +1502,24 @@ end
    the same stderr lines and "next step:" line. A directory that could not be
    entered has its own words and its own step. *)
 #pub fn run_directory_failure_message (f: run_directory_failure): $B.sized_rope
+
+(* run-or-fail-keeping-output: run_directory_failure with the stdout the run
+   wrote before it ended, beside it as run_failure_with_output is beside
+   run_failure: the command, the directory, how it ended, stdout and stderr. *)
+#pub datavtype run_directory_failure_with_output =
+  | run_directory_failure_with_output_mk of
+    ($B.sized_rope, $B.sized_rope, run_directory_end, $B.sized_rope, $B.sized_rope)
+
+(* run-or-fail-keeping-output: run_or_fail_in_directory whose failure holds the
+   stdout, as run_or_fail_keeping_output's does; a directory that could not be
+   entered and a program that could not start hold none. *)
+#pub fn run_or_fail_in_directory_keeping_output {sn:nat | sn < $B.BUILDER_CAP}{sd:nat | sd < $B.BUILDER_CAP}
+  (program: string sn, directory: string sd, arguments: $L.listv(arg_entry))
+  : $R.result($B.sized_rope, run_directory_failure_with_output)
+
+(* run-or-fail-keeping-output: the message of such a failure, as
+   run_directory_failure_message's with the stdout under its own heading. *)
+#pub fn run_directory_failure_with_output_message (f: run_directory_failure_with_output): $B.sized_rope
 
 (* run-or-fail: the bytes read from a child's stream at a time, and the most
    its stdout and stderr may hold together: the bytes read are an int, and the
@@ -1579,40 +1619,45 @@ fn _outcome_free (outcome: child_outcome): void =
   | ~child_wait_unexpected(_) => ()
 
 (* run-or-fail: the answer of a run whose streams were read, from how the
-   reading ended and how the child ended: its stdout only for an exit of 0 *)
+   reading ended and how the child ended: its stdout for an exit of 0, and
+   kept in the failure of every other end, as much of it as was read
+   (process#133) *)
 fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome,
-  output: $B.sized_rope, errors: $B.sized_rope): $R.result($B.sized_rope, run_failure) =
+  output: $B.sized_rope, errors: $B.sized_rope): $R.result($B.sized_rope, run_failure_with_output) =
   case+ drained of
   | ~_drain_failed(errno) => let
       val () = _outcome_free(outcome)
-      val () = _rope_free(output)
-    in $R.err(run_failure_mk(command, run_output_failed(errno), errors)) end
+    in $R.err(run_failure_with_output_mk(command, run_output_failed(errno), output, errors)) end
   | ~_drain_too_long() => let
       val () = _outcome_free(outcome)
-      val () = _rope_free(output)
-    in $R.err(run_failure_mk(command, run_output_too_long(), errors)) end
+    in $R.err(run_failure_with_output_mk(command, run_output_too_long(), output, errors)) end
   | ~_drain_unexpected(kind) => let
       val () = _outcome_free(outcome)
-      val () = _rope_free(output)
-    in $R.err(run_failure_mk(command, run_output_unexpected(kind), errors)) end
+    in $R.err(run_failure_with_output_mk(command, run_output_unexpected(kind), output, errors)) end
   | ~_drained_all() => (case+ outcome of
       | ~child_exited(status) =>
         if status = 0 then let
           val () = _rope_free(command)
           val () = _rope_free(errors)
         in $R.ok(output) end
-        else let
-          val () = _rope_free(output)
-        in $R.err(run_failure_mk(command, run_exited(status), errors)) end
-      | ~child_signaled(signal) => let
-          val () = _rope_free(output)
-        in $R.err(run_failure_mk(command, run_signaled(signal), errors)) end
-      | ~child_wait_failed(errno) => let
-          val () = _rope_free(output)
-        in $R.err(run_failure_mk(command, run_wait_failed(errno), errors)) end
-      | ~child_wait_unexpected(status) => let
-          val () = _rope_free(output)
-        in $R.err(run_failure_mk(command, run_wait_unexpected(status), errors)) end)
+        else $R.err(run_failure_with_output_mk(command, run_exited(status), output, errors))
+      | ~child_signaled(signal) =>
+        $R.err(run_failure_with_output_mk(command, run_signaled(signal), output, errors))
+      | ~child_wait_failed(errno) =>
+        $R.err(run_failure_with_output_mk(command, run_wait_failed(errno), output, errors))
+      | ~child_wait_unexpected(status) =>
+        $R.err(run_failure_with_output_mk(command, run_wait_unexpected(status), output, errors)))
+
+(* run-or-fail: a failure without the stdout it kept, the run_failure of
+   run_or_fail *)
+fn _without_output (answer: $R.result($B.sized_rope, run_failure_with_output))
+  : $R.result($B.sized_rope, run_failure) =
+  case+ answer of
+  | ~$R.ok(output) => $R.ok(output)
+  | ~$R.err(failure) => let
+      val+ ~run_failure_with_output_mk(command, ending, output, errors) = failure
+      val () = _rope_free(output)
+    in $R.err(run_failure_mk(command, ending, errors)) end
 
 (* run-or-fail: reads both pipes of a child to their ends and closes them *)
 fn _read_both (output_end: pipe_end(true), error_end: pipe_end(true))
@@ -1627,7 +1672,7 @@ fn _read_both (output_end: pipe_end(true), error_end: pipe_end(true))
   val () = pipe_end_close(error_end)
 in @(output, errors, drained) end
 
-implement run_or_fail {sn} (program, arguments) = let
+implement run_or_fail_keeping_output {sn} (program, arguments) = let
   val command = $B.sized_rope_create()
   val () = $B.sized_rope_bput(command, program)
   val arguments = _arguments_shown(command, arguments)
@@ -1642,13 +1687,17 @@ implement run_or_fail {sn} (program, arguments) = let
   val () = $A.barr_free($A.barr_thaw(frozen))
 in
   case+ spawned of
-  | ~$R.err(errno) => $R.err(run_failure_mk(command, run_not_started(errno), $B.sized_rope_create()))
+  | ~$R.err(errno) => $R.err(run_failure_with_output_mk(command, run_not_started(errno),
+      $B.sized_rope_create(), $B.sized_rope_create()))
   | ~$R.ok(started) => let
       val+ ~spawned_mk(child, input, output_end, error_end) = started
       val () = pipe_end_close(input)
       val @(output, errors, drained) = _read_both(output_end, error_end)
     in _answer_of(command, drained, unreaped_wait(child), output, errors) end
 end
+
+implement run_or_fail {sn} (program, arguments) =
+  _without_output(run_or_fail_keeping_output(program, arguments))
 
 (* run-or-fail: " errno <n> (<strerror>)" *)
 fn _put_errno (message: !$B.sized_rope, errno: int): void = let
@@ -1756,25 +1805,46 @@ fun _chunks_copy {k:nat} .<k>.
       val () = $A.free<byte>($A.thaw<byte>(frozen))
     in _chunks_copy(message, rest, now) end
 
-(* run-or-fail: the stderr, ending in a newline, under a line that names it;
-   or a line that it wrote none *)
-fn _put_errors (message: !$B.sized_rope, errors: $B.sized_rope): void = let
-  val chunks = $B.sized_rope_chunks(errors)
+(* run-or-fail: a stream, ending in a newline, under the line that names it;
+   or the line that it wrote none *)
+fn _put_stream {sh:nat | sh < $B.BUILDER_CAP}{sn:nat | sn < $B.BUILDER_CAP}
+  (message: !$B.sized_rope, stream: $B.sized_rope, heading: string sh, none: string sn): void = let
+  val chunks = $B.sized_rope_chunks(stream)
 in
   if _chunks_size(chunks) = 0 then let
     val () = $B.rope_sized_list_free(chunks)
-  in $B.sized_rope_bput(message, "it wrote nothing to standard error\n") end
+  in $B.sized_rope_bput(message, none) end
   else let
-    val () = $B.sized_rope_bput(message, "its standard error:\n")
+    val () = $B.sized_rope_bput(message, heading)
     val last = _chunks_copy(message, chunks, 10)
   in if last = 10 then () else $B.sized_rope_put(message, 10) end
 end
+
+fn _put_errors (message: !$B.sized_rope, errors: $B.sized_rope): void =
+  _put_stream(message, errors, "its standard error:\n", "it wrote nothing to standard error\n")
+
+(* run-or-fail-keeping-output: the stdout, as the stderr is *)
+fn _put_output (message: !$B.sized_rope, output: $B.sized_rope): void =
+  _put_stream(message, output, "its standard output:\n", "it wrote nothing to standard output\n")
 
 implement run_failure_message (f) = let
   val+ ~run_failure_mk(message, ending, errors) = f
   val () = $B.sized_rope_bput(message, " failed: ")
   val () = _put_what(message, ending)
   val () = $B.sized_rope_put(message, 10)
+  val () = _put_errors(message, errors)
+  val () = $B.sized_rope_bput(message, "next step: ")
+  val () = _put_step(message, ending)
+  val () = $B.sized_rope_put(message, 10)
+  val () = _run_end_free(ending)
+in message end
+
+implement run_failure_with_output_message (f) = let
+  val+ ~run_failure_with_output_mk(message, ending, output, errors) = f
+  val () = $B.sized_rope_bput(message, " failed: ")
+  val () = _put_what(message, ending)
+  val () = $B.sized_rope_put(message, 10)
+  val () = _put_output(message, output)
   val () = _put_errors(message, errors)
   val () = $B.sized_rope_bput(message, "next step: ")
   val () = _put_step(message, ending)
@@ -1790,17 +1860,28 @@ in r end
 
 (* run-or-fail-directory: a run_or_fail answer as the directory form's: the
    same stdout, the same end in run_directory_ended *)
-fn _in_directory (directory: $B.sized_rope, answer: $R.result($B.sized_rope, run_failure))
-  : $R.result($B.sized_rope, run_directory_failure) =
+fn _in_directory (directory: $B.sized_rope, answer: $R.result($B.sized_rope, run_failure_with_output))
+  : $R.result($B.sized_rope, run_directory_failure_with_output) =
   case+ answer of
   | ~$R.ok(output) => let
       val () = _rope_free(directory)
     in $R.ok(output) end
   | ~$R.err(failure) => let
-      val+ ~run_failure_mk(command, ending, errors) = failure
-    in $R.err(run_directory_failure_mk(command, directory, run_directory_ended(ending), errors)) end
+      val+ ~run_failure_with_output_mk(command, ending, output, errors) = failure
+    in $R.err(run_directory_failure_with_output_mk(command, directory, run_directory_ended(ending), output, errors)) end
 
-implement run_or_fail_in_directory {sn}{sd} (program, directory, arguments) = let
+(* run-or-fail-directory: a failure without the stdout it kept, the
+   run_directory_failure of run_or_fail_in_directory *)
+fn _directory_without_output (answer: $R.result($B.sized_rope, run_directory_failure_with_output))
+  : $R.result($B.sized_rope, run_directory_failure) =
+  case+ answer of
+  | ~$R.ok(output) => $R.ok(output)
+  | ~$R.err(failure) => let
+      val+ ~run_directory_failure_with_output_mk(command, directory, ending, output, errors) = failure
+      val () = _rope_free(output)
+    in $R.err(run_directory_failure_mk(command, directory, ending, errors)) end
+
+implement run_or_fail_in_directory_keeping_output {sn}{sd} (program, directory, arguments) = let
   val command = $B.sized_rope_create()
   val () = $B.sized_rope_bput(command, program)
   val arguments = _arguments_shown(command, arguments)
@@ -1822,17 +1903,20 @@ implement run_or_fail_in_directory {sn}{sd} (program, directory, arguments) = le
 in
   case+ spawned of
   | ~spawn_failed(errno) =>
-    $R.err(run_directory_failure_mk(command, shown,
-      run_directory_ended(run_not_started(errno)), $B.sized_rope_create()))
+    $R.err(run_directory_failure_with_output_mk(command, shown,
+      run_directory_ended(run_not_started(errno)), $B.sized_rope_create(), $B.sized_rope_create()))
   | ~spawn_directory_failed(errno) =>
-    $R.err(run_directory_failure_mk(command, shown,
-      run_directory_not_entered(errno), $B.sized_rope_create()))
+    $R.err(run_directory_failure_with_output_mk(command, shown,
+      run_directory_not_entered(errno), $B.sized_rope_create(), $B.sized_rope_create()))
   | ~spawn_started(started) => let
       val+ ~spawn_pipes_mk(child, input, output_end, error_end) = started
       val () = pipe_end_close(input)
       val @(output, errors, drained) = _read_both(output_end, error_end)
     in _in_directory(shown, _answer_of(command, drained, child_wait_outcome(child), output, errors)) end
 end
+
+implement run_or_fail_in_directory {sn}{sd} (program, directory, arguments) =
+  _directory_without_output(run_or_fail_in_directory_keeping_output(program, directory, arguments))
 
 (* run-or-fail-directory: what failed, for each kind; a run that started says
    it as run_or_fail does *)
@@ -1853,6 +1937,21 @@ fn _directory_end_free (ending: run_directory_end): void =
   case+ ending of
   | ~run_directory_not_entered(_) => ()
   | ~run_directory_ended(inner) => _run_end_free(inner)
+
+implement run_directory_failure_with_output_message (f) = let
+  val+ ~run_directory_failure_with_output_mk(message, directory, ending, output, errors) = f
+  val () = $B.sized_rope_bput(message, " failed in ")
+  val _ = _chunks_copy(message, $B.sized_rope_chunks(directory), 10)
+  val () = $B.sized_rope_bput(message, ": ")
+  val () = _put_directory_what(message, ending)
+  val () = $B.sized_rope_put(message, 10)
+  val () = _put_output(message, output)
+  val () = _put_errors(message, errors)
+  val () = $B.sized_rope_bput(message, "next step: ")
+  val () = _put_directory_step(message, ending)
+  val () = $B.sized_rope_put(message, 10)
+  val () = _directory_end_free(ending)
+in message end
 
 implement run_directory_failure_message (f) = let
   val+ ~run_directory_failure_mk(message, directory, ending, errors) = f
@@ -2010,28 +2109,28 @@ fn test_run_or_fail_signaled (): bool =
 
 (* the kinds no real run here gives, through the answer run_or_fail makes *)
 fn test_run_or_fail_wait_failed (): bool =
-  _test_failure_says(_answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
-      _test_rope("out\n"), _test_rope("late\n")),
+  _test_failure_says(_without_output(_answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+      _test_rope("out\n"), _test_rope("late\n"))),
     "sh -c true failed: could not be waited for, errno 10 (No child processes)\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
 
 fn test_run_or_fail_wait_unexpected (): bool =
-  _test_failure_says(_answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_unexpected(4991),
-      _test_rope(""), _test_rope("half")),
+  _test_failure_says(_without_output(_answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_unexpected(4991),
+      _test_rope(""), _test_rope("half"))),
     "sh -c true failed: waitpid answered status 4991, which is neither an exit nor a signal\nits standard error:\nhalf\nnext step: file a bug against bats-lang/process with this message\n")
 
 fn test_run_or_fail_output_failed (): bool =
-  _test_failure_says(_answer_of(_test_rope("sh -c true"), _drain_failed(9), child_exited(0),
-      _test_rope("out\n"), _test_rope("")),
+  _test_failure_says(_without_output(_answer_of(_test_rope("sh -c true"), _drain_failed(9), child_exited(0),
+      _test_rope("out\n"), _test_rope(""))),
     "sh -c true failed: its output could not be read, errno 9 (Bad file descriptor)\nit wrote nothing to standard error\nnext step: its output is lost: check this process's limits (open files, memory), then run it again\n")
 
 fn test_run_or_fail_output_too_long (): bool =
-  _test_failure_says(_answer_of(_test_rope("sh -c true"), _drain_too_long(), child_exited(0),
-      _test_rope("out\n"), _test_rope("much\n")),
+  _test_failure_says(_without_output(_answer_of(_test_rope("sh -c true"), _drain_too_long(), child_exited(0),
+      _test_rope("out\n"), _test_rope("much\n"))),
     "sh -c true failed: it wrote more than 1073741824 bytes to stdout and stderr together\nits standard error:\nmuch\nnext step: have it write its output to a file, and read the file\n")
 
 fn test_run_or_fail_output_unexpected (): bool =
-  _test_failure_says(_answer_of(_test_rope("sh -c true"), _drain_unexpected(7), child_exited(0),
-      _test_rope(""), _test_rope("")),
+  _test_failure_says(_without_output(_answer_of(_test_rope("sh -c true"), _drain_unexpected(7), child_exited(0),
+      _test_rope(""), _test_rope(""))),
     "sh -c true failed: the reading of its output answered kind 7, which is none of stdout, stderr or a failure\nit wrote nothing to standard error\nnext step: file a bug against bats-lang/process with this message (_proc_read_ready)\n")
 
 (* run-or-fail-directory (process#132): each end of a run in a directory,
@@ -2076,9 +2175,122 @@ fn test_run_or_fail_in_directory_signaled (): bool =
 
 (* the kinds no real run gives, through the directory form's answer *)
 fn test_run_or_fail_in_directory_wait_failed (): bool =
-  _test_directory_says(_in_directory(_test_rope("/tmp"),
+  _test_directory_says(_directory_without_output(_in_directory(_test_rope("/tmp"),
+      _answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+        _test_rope("out\n"), _test_rope("late\n")))),
+    "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
+
+(* run-or-fail-keeping-output (process#133): each end of a run, through
+   run_or_fail_keeping_output and the answer it makes, compared whole: the
+   stdout is in the message *)
+fn _test_keeping_says {sn:nat | sn < $B.BUILDER_CAP}
+  (answer: $R.result($B.sized_rope, run_failure_with_output), text: string sn): bool =
+  case+ answer of
+  | ~$R.ok(output) => let val () = _rope_free(output) in false end
+  | ~$R.err(failure) => _test_rope_is(run_failure_with_output_message(failure), text)
+
+fn test_run_keeping_output_gives_stdout (): bool =
+  case+ run_or_fail_keeping_output("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("printf 'one\\ntwo'; echo noise >&2"), $L.list_vt_nil()))) of
+  | ~$R.ok(output) => _test_rope_is(output, "one\ntwo")
+  | ~$R.err(failure) => _test_rope_is(run_failure_with_output_message(failure), "")
+
+fn test_run_keeping_output_not_started (): bool =
+  _test_keeping_says(run_or_fail_keeping_output("process-run-or-fail-nowhere",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard output\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_run_keeping_output_exited (): bool =
+  _test_keeping_says(run_or_fail_keeping_output("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("echo out; echo oops >&2; exit 3"), $L.list_vt_nil()))),
+    "sh -c echo out; echo oops >&2; exit 3 failed: exited with status 3\nits standard output:\nout\nits standard error:\noops\nnext step: read its standard error above and fix what it names\n")
+
+(* a stdout that does not end in a newline gets one, as the stderr does *)
+fn test_run_keeping_output_exited_only_stdout (): bool =
+  _test_keeping_says(run_or_fail_keeping_output("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("printf usage; exit 2"), $L.list_vt_nil()))),
+    "sh -c printf usage; exit 2 failed: exited with status 2\nits standard output:\nusage\nit wrote nothing to standard error\nnext step: read its standard error above and fix what it names\n")
+
+fn test_run_keeping_output_signaled (): bool =
+  _test_keeping_says(run_or_fail_keeping_output("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("echo partial; echo going >&2; kill -9 $$"), $L.list_vt_nil()))),
+    "sh -c echo partial; echo going >&2; kill -9 $$ failed: was killed by signal 9\nits standard output:\npartial\nits standard error:\ngoing\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
+
+(* the kinds no real run here gives, through the answer both forms make *)
+fn test_run_keeping_output_wait_failed (): bool =
+  _test_keeping_says(_answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+      _test_rope("out\n"), _test_rope("late\n")),
+    "sh -c true failed: could not be waited for, errno 10 (No child processes)\nits standard output:\nout\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
+
+fn test_run_keeping_output_wait_unexpected (): bool =
+  _test_keeping_says(_answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_unexpected(4991),
+      _test_rope("half"), _test_rope("")),
+    "sh -c true failed: waitpid answered status 4991, which is neither an exit nor a signal\nits standard output:\nhalf\nit wrote nothing to standard error\nnext step: file a bug against bats-lang/process with this message\n")
+
+fn test_run_keeping_output_output_failed (): bool =
+  _test_keeping_says(_answer_of(_test_rope("sh -c true"), _drain_failed(9), child_exited(0),
+      _test_rope("out\n"), _test_rope("")),
+    "sh -c true failed: its output could not be read, errno 9 (Bad file descriptor)\nits standard output:\nout\nit wrote nothing to standard error\nnext step: its output is lost: check this process's limits (open files, memory), then run it again\n")
+
+fn test_run_keeping_output_output_too_long (): bool =
+  _test_keeping_says(_answer_of(_test_rope("sh -c true"), _drain_too_long(), child_exited(0),
+      _test_rope("out\n"), _test_rope("much\n")),
+    "sh -c true failed: it wrote more than 1073741824 bytes to stdout and stderr together\nits standard output:\nout\nits standard error:\nmuch\nnext step: have it write its output to a file, and read the file\n")
+
+fn test_run_keeping_output_output_unexpected (): bool =
+  _test_keeping_says(_answer_of(_test_rope("sh -c true"), _drain_unexpected(7), child_exited(0),
+      _test_rope("out\n"), _test_rope("")),
+    "sh -c true failed: the reading of its output answered kind 7, which is none of stdout, stderr or a failure\nits standard output:\nout\nit wrote nothing to standard error\nnext step: file a bug against bats-lang/process with this message (_proc_read_ready)\n")
+
+(* the value holds the stdout itself, not only the message *)
+fn test_run_keeping_output_value (): bool =
+  case+ run_or_fail_keeping_output("sh", $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("printf out; printf err >&2; exit 1"), $L.list_vt_nil()))) of
+  | ~$R.ok(output) => let val () = _rope_free(output) in false end
+  | ~$R.err(failure) => let
+      val+ ~run_failure_with_output_mk(command, ending, output, errors) = failure
+      val () = _rope_free(command)
+      val () = _run_end_free(ending)
+      val () = _rope_free(errors)
+    in _test_rope_is(output, "out") end
+
+fn _test_keeping_directory_says {sn:nat | sn < $B.BUILDER_CAP}
+  (answer: $R.result($B.sized_rope, run_directory_failure_with_output), text: string sn): bool =
+  case+ answer of
+  | ~$R.ok(output) => let val () = _rope_free(output) in false end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_with_output_message(failure), text)
+
+fn test_run_keeping_output_in_directory_gives_stdout (): bool =
+  case+ run_or_fail_in_directory_keeping_output("pwd", "/", $L.list_vt_cons(_test_argument("-P"), $L.list_vt_nil())) of
+  | ~$R.ok(output) => _test_rope_is(output, "/\n")
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_with_output_message(failure), "")
+
+fn test_run_keeping_output_in_directory_missing (): bool =
+  _test_keeping_directory_says(run_or_fail_in_directory_keeping_output("sh", "/process-run-or-fail-no-directory",
+      $L.list_vt_cons(_test_argument("-c"), $L.list_vt_cons(_test_argument("echo ran"), $L.list_vt_nil()))),
+    "sh -c echo ran failed in /process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)\nit wrote nothing to standard output\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_run_keeping_output_in_directory_not_started (): bool =
+  _test_keeping_directory_says(run_or_fail_in_directory_keeping_output("process-run-or-fail-nowhere", "/",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed in /: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard output\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_run_keeping_output_in_directory_exited (): bool =
+  _test_keeping_directory_says(run_or_fail_in_directory_keeping_output("sh", "/",
+      $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("pwd -P; echo oops >&2; exit 3"), $L.list_vt_nil()))),
+    "sh -c pwd -P; echo oops >&2; exit 3 failed in /: exited with status 3\nits standard output:\n/\nits standard error:\noops\nnext step: read its standard error above and fix what it names\n")
+
+fn test_run_keeping_output_in_directory_signaled (): bool =
+  _test_keeping_directory_says(run_or_fail_in_directory_keeping_output("sh", "/",
+      $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("echo partial; kill -9 $$"), $L.list_vt_nil()))),
+    "sh -c echo partial; kill -9 $$ failed in /: was killed by signal 9\nits standard output:\npartial\nit wrote nothing to standard error\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
+
+fn test_run_keeping_output_in_directory_wait_failed (): bool =
+  _test_keeping_directory_says(_in_directory(_test_rope("/tmp"),
       _answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
         _test_rope("out\n"), _test_rope("late\n"))),
-    "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
+    "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard output:\nout\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
 
 end
