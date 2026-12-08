@@ -1,0 +1,10 @@
+[package]
+name = "rundirbytes"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""

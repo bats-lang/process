@@ -1,0 +1,10 @@
+[package]
+name = "run_directory_nul_other_array_status"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""
