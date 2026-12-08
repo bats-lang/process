@@ -1,0 +1,10 @@
+[package]
+name = "runorfaildir"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""

@@ -1446,6 +1446,41 @@ end
    <step>", a line. Each kind has its own words and its own step. *)
 #pub fn run_failure_message (f: run_failure): $B.sized_rope
 
+(* run-or-fail-directory (process#132): how a run in a directory did not
+   succeed. run_directory_not_entered: the child could not enter the directory,
+   chdir's errno (ENOENT for a missing one, ENOTDIR for a file); nothing ran.
+   run_directory_ended: the run started in it and ended as run_or_fail's does,
+   in the run_end of that kind. A type beside run_end, so run_end's constructors
+   are unchanged (the overlap rule). *)
+#pub datavtype run_directory_end =
+  | run_directory_not_entered of (int)
+  | run_directory_ended of (run_end)
+
+(* run-or-fail-directory: the error of run_or_fail_in_directory: the command
+   (as run_failure's), the directory, how it ended, and what it wrote to stderr. *)
+#pub datavtype run_directory_failure =
+  | run_directory_failure_mk of ($B.sized_rope, $B.sized_rope, run_directory_end, $B.sized_rope)
+
+(* run-or-fail-directory: run_or_fail with the child started in directory (a
+   relative one is taken from this process's working directory; a relative
+   program path or PATH entry is then taken from it; this process's directory
+   is unchanged). The stdout of an exit with status 0, else the failure
+   (run_directory_failure_message says it). The strings' NULs are proved inside
+   (path_of_string_proved), so a caller passes the two strings and nothing
+   else. Calls spawn_in_directory_proved and child_wait_outcome and leaves them
+   and run_or_fail unchanged. Tested by the $UNITTEST.run block at the end of
+   this file, tests/dynamic/runorfaildir (valgrind) and tests/static
+   accept/run-directory-end-all, reject/run-directory-end-not-matched. *)
+#pub fn run_or_fail_in_directory {sn:nat | sn < $B.BUILDER_CAP}{sd:nat | sd < $B.BUILDER_CAP}
+  (program: string sn, directory: string sd, arguments: $L.listv(arg_entry))
+  : $R.result($B.sized_rope, run_directory_failure)
+
+(* run-or-fail-directory: the message of a failure, as run_failure_message's
+   with the directory named: "<command> failed in <directory>: <what>", then
+   the same stderr lines and "next step:" line. A directory that could not be
+   entered has its own words and its own step. *)
+#pub fn run_directory_failure_message (f: run_directory_failure): $B.sized_rope
+
 (* run-or-fail: the bytes read from a child's stream at a time, and the most
    its stdout and stderr may hold together: the bytes read are an int, and the
    bound is _drain's termination metric *)
@@ -1579,6 +1614,19 @@ fn _answer_of (command: $B.sized_rope, drained: _drained, outcome: child_outcome
           val () = _rope_free(output)
         in $R.err(run_failure_mk(command, run_wait_unexpected(status), errors)) end)
 
+(* run-or-fail: reads both pipes of a child to their ends and closes them *)
+fn _read_both (output_end: pipe_end(true), error_end: pipe_end(true))
+  : @($B.sized_rope, $B.sized_rope, _drained) = let
+  val output = $B.sized_rope_create()
+  val errors = $B.sized_rope_create()
+  val @(buffer, drained) = _drain($A.alloc<byte>(_READ_SIZE),
+    _pipe_raw(output_end), _pipe_raw(error_end), 2, 0, output, errors)
+  val () = $A.free<byte>(buffer)
+  (* closed before the wait, so a child still writing after a failed read ends *)
+  val () = pipe_end_close(output_end)
+  val () = pipe_end_close(error_end)
+in @(output, errors, drained) end
+
 implement run_or_fail {sn} (program, arguments) = let
   val command = $B.sized_rope_create()
   val () = $B.sized_rope_bput(command, program)
@@ -1598,14 +1646,7 @@ in
   | ~$R.ok(started) => let
       val+ ~spawned_mk(child, input, output_end, error_end) = started
       val () = pipe_end_close(input)
-      val output = $B.sized_rope_create()
-      val errors = $B.sized_rope_create()
-      val @(buffer, drained) = _drain($A.alloc<byte>(_READ_SIZE),
-        _pipe_raw(output_end), _pipe_raw(error_end), 2, 0, output, errors)
-      val () = $A.free<byte>(buffer)
-      (* closed before the wait, so a child still writing after a failed read ends *)
-      val () = pipe_end_close(output_end)
-      val () = pipe_end_close(error_end)
+      val @(output, errors, drained) = _read_both(output_end, error_end)
     in _answer_of(command, drained, unreaped_wait(child), output, errors) end
 end
 
@@ -1739,6 +1780,92 @@ implement run_failure_message (f) = let
   val () = _put_step(message, ending)
   val () = $B.sized_rope_put(message, 10)
   val () = _run_end_free(ending)
+in message end
+
+(* run-or-fail-directory: a rope of the string's bytes *)
+fn _rope_of_string {sn:nat | sn < $B.BUILDER_CAP} (text: string sn): $B.sized_rope = let
+  val r = $B.sized_rope_create()
+  val () = $B.sized_rope_bput(r, text)
+in r end
+
+(* run-or-fail-directory: a run_or_fail answer as the directory form's: the
+   same stdout, the same end in run_directory_ended *)
+fn _in_directory (directory: $B.sized_rope, answer: $R.result($B.sized_rope, run_failure))
+  : $R.result($B.sized_rope, run_directory_failure) =
+  case+ answer of
+  | ~$R.ok(output) => let
+      val () = _rope_free(directory)
+    in $R.ok(output) end
+  | ~$R.err(failure) => let
+      val+ ~run_failure_mk(command, ending, errors) = failure
+    in $R.err(run_directory_failure_mk(command, directory, run_directory_ended(ending), errors)) end
+
+implement run_or_fail_in_directory {sn}{sd} (program, directory, arguments) = let
+  val command = $B.sized_rope_create()
+  val () = $B.sized_rope_bput(command, program)
+  val arguments = _arguments_shown(command, arguments)
+  val shown = _rope_of_string(directory)
+  var name = $B.create()
+  val () = $B.bput(name, program)
+  val @(name_array, name_used) = $B.into_arr(name)
+  val (nul | path) = path_of_string_proved(program)
+  val (directory_nul | directory_path) = path_of_string_proved(directory)
+  val @(frozen, view) = $A.barr_freeze(path)
+  val @(directory_frozen, directory_view) = $A.barr_freeze(directory_path)
+  val spawned = spawn_in_directory_proved(nul, directory_nul | view, directory_view,
+    $L.list_vt_cons(@(name_array, name_used), arguments), $L.list_vt_nil(),
+    dev_null(), pipe_new(), pipe_new())
+  val () = $A.cborrow_drop(frozen, view)
+  val () = $A.barr_free($A.barr_thaw(frozen))
+  val () = $A.cborrow_drop(directory_frozen, directory_view)
+  val () = $A.barr_free($A.barr_thaw(directory_frozen))
+in
+  case+ spawned of
+  | ~spawn_failed(errno) =>
+    $R.err(run_directory_failure_mk(command, shown,
+      run_directory_ended(run_not_started(errno)), $B.sized_rope_create()))
+  | ~spawn_directory_failed(errno) =>
+    $R.err(run_directory_failure_mk(command, shown,
+      run_directory_not_entered(errno), $B.sized_rope_create()))
+  | ~spawn_started(started) => let
+      val+ ~spawn_pipes_mk(child, input, output_end, error_end) = started
+      val () = pipe_end_close(input)
+      val @(output, errors, drained) = _read_both(output_end, error_end)
+    in _in_directory(shown, _answer_of(command, drained, child_wait_outcome(child), output, errors)) end
+end
+
+(* run-or-fail-directory: what failed, for each kind; a run that started says
+   it as run_or_fail does *)
+fn _put_directory_what (message: !$B.sized_rope, ending: !run_directory_end): void =
+  case+ ending of
+  | run_directory_not_entered(errno) => let
+      val () = $B.sized_rope_bput(message, "the directory could not be entered,")
+    in _put_errno(message, errno) end
+  | run_directory_ended(inner) => _put_what(message, inner)
+
+fn _put_directory_step (message: !$B.sized_rope, ending: !run_directory_end): void =
+  case+ ending of
+  | run_directory_not_entered(_) =>
+    $B.sized_rope_bput(message, "check that the directory exists, is a directory and may be entered")
+  | run_directory_ended(inner) => _put_step(message, inner)
+
+fn _directory_end_free (ending: run_directory_end): void =
+  case+ ending of
+  | ~run_directory_not_entered(_) => ()
+  | ~run_directory_ended(inner) => _run_end_free(inner)
+
+implement run_directory_failure_message (f) = let
+  val+ ~run_directory_failure_mk(message, directory, ending, errors) = f
+  val () = $B.sized_rope_bput(message, " failed in ")
+  val _ = _chunks_copy(message, $B.sized_rope_chunks(directory), 10)
+  val () = $B.sized_rope_bput(message, ": ")
+  val () = _put_directory_what(message, ending)
+  val () = $B.sized_rope_put(message, 10)
+  val () = _put_errors(message, errors)
+  val () = $B.sized_rope_bput(message, "next step: ")
+  val () = _put_directory_step(message, ending)
+  val () = $B.sized_rope_put(message, 10)
+  val () = _directory_end_free(ending)
 in message end
 
 (* run-or-fail: the tests of every outcome; each failure's message is
@@ -1906,5 +2033,52 @@ fn test_run_or_fail_output_unexpected (): bool =
   _test_failure_says(_answer_of(_test_rope("sh -c true"), _drain_unexpected(7), child_exited(0),
       _test_rope(""), _test_rope("")),
     "sh -c true failed: the reading of its output answered kind 7, which is none of stdout, stderr or a failure\nit wrote nothing to standard error\nnext step: file a bug against bats-lang/process with this message (_proc_read_ready)\n")
+
+(* run-or-fail-directory (process#132): each end of a run in a directory,
+   through run_or_fail_in_directory, compared whole *)
+fn _test_directory_says {sn:nat | sn < $B.BUILDER_CAP}
+  (answer: $R.result($B.sized_rope, run_directory_failure), text: string sn): bool =
+  case+ answer of
+  | ~$R.ok(output) => let val () = _rope_free(output) in false end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), text)
+
+fn test_run_or_fail_in_directory_gives_stdout (): bool =
+  case+ run_or_fail_in_directory("pwd", "/", $L.list_vt_cons(_test_argument("-P"), $L.list_vt_nil())) of
+  | ~$R.ok(output) => _test_rope_is(output, "/\n")
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), "")
+
+fn test_run_or_fail_in_directory_missing (): bool =
+  _test_directory_says(run_or_fail_in_directory("sh", "/process-run-or-fail-no-directory",
+      $L.list_vt_cons(_test_argument("-c"), $L.list_vt_cons(_test_argument("echo ran"), $L.list_vt_nil()))),
+    "sh -c echo ran failed in /process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_run_or_fail_in_directory_file (): bool =
+  _test_directory_says(run_or_fail_in_directory("sh", "/etc/passwd",
+      $L.list_vt_cons(_test_argument("-c"), $L.list_vt_cons(_test_argument("echo ran"), $L.list_vt_nil()))),
+    "sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_run_or_fail_in_directory_not_started (): bool =
+  _test_directory_says(run_or_fail_in_directory("process-run-or-fail-nowhere", "/",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed in /: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_run_or_fail_in_directory_exited (): bool =
+  _test_directory_says(run_or_fail_in_directory("sh", "/",
+      $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("pwd -P; echo oops >&2; exit 3"), $L.list_vt_nil()))),
+    "sh -c pwd -P; echo oops >&2; exit 3 failed in /: exited with status 3\nits standard error:\noops\nnext step: read its standard error above and fix what it names\n")
+
+fn test_run_or_fail_in_directory_signaled (): bool =
+  _test_directory_says(run_or_fail_in_directory("sh", "/",
+      $L.list_vt_cons(_test_argument("-c"),
+      $L.list_vt_cons(_test_argument("echo going >&2; kill -9 $$"), $L.list_vt_nil()))),
+    "sh -c echo going >&2; kill -9 $$ failed in /: was killed by signal 9\nits standard error:\ngoing\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
+
+(* the kinds no real run gives, through the directory form's answer *)
+fn test_run_or_fail_in_directory_wait_failed (): bool =
+  _test_directory_says(_in_directory(_test_rope("/tmp"),
+      _answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+        _test_rope("out\n"), _test_rope("late\n"))),
+    "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
 
 end
