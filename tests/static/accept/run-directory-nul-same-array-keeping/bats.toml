@@ -1,0 +1,10 @@
+[package]
+name = "run_directory_nul_same_array_keeping"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"list" = ""
+"process" = ""
+"result" = ""

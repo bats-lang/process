@@ -1,0 +1,65 @@
+ok: /
+ok: /
+exit 0 stdout [/
+] stderr [oops]
+sh -c pwd -P; exit 125 failed in /: exited with status 125
+it wrote nothing to standard error
+next step: read its standard error above and fix what it names
+sh -c pwd -P; exit 125 failed in /: exited with status 125
+its standard output:
+/
+it wrote nothing to standard error
+next step: read its standard error above and fix what it names
+exit 125 stdout [/
+] stderr []
+sh -c echo out; printf oops >&2; exit 126 failed in /: exited with status 126
+its standard error:
+oops
+next step: read its standard error above and fix what it names
+sh -c echo out; printf oops >&2; exit 126 failed in /: exited with status 126
+its standard output:
+out
+its standard error:
+oops
+next step: read its standard error above and fix what it names
+exit 126 stdout [out
+] stderr [oops]
+sh -c exit 127 failed in /: exited with status 127
+it wrote nothing to standard error
+next step: read its standard error above and fix what it names
+sh -c exit 127 failed in /: exited with status 127
+it wrote nothing to standard output
+it wrote nothing to standard error
+next step: read its standard error above and fix what it names
+exit 127 stdout [] stderr []
+sh -c echo partial; kill -9 $$ failed in /: was killed by signal 9
+it wrote nothing to standard error
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
+sh -c echo partial; kill -9 $$ failed in /: was killed by signal 9
+its standard output:
+partial
+it wrote nothing to standard error
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
+sh -c echo partial; kill -9 $$ failed in /: was killed by signal 9
+it wrote nothing to standard error
+next step: find what sent the signal (a memory or time limit, a person, a crash) and run it again
+sh -c echo ran failed in process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered
+sh -c echo ran failed in process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)
+it wrote nothing to standard output
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered
+sh -c echo ran failed in process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered
+sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered
+sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)
+it wrote nothing to standard output
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered
+sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)
+it wrote nothing to standard error
+next step: check that the directory exists, is a directory and may be entered

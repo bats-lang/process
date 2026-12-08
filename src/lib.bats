@@ -1543,6 +1543,44 @@ end
    run_directory_failure_message's with the stdout under its own heading. *)
 #pub fn run_directory_failure_with_output_message (f: run_directory_failure_with_output): $B.sized_rope
 
+(* run-directory-bytes (process#138): the directory as bytes, with its NUL
+   proved in their own cells (NUL_AT, made by path_of_string_proved or by
+   setting a zero in an array's cells) and a cborrow of those cells, as
+   spawn_in_directory_proved takes it; directory_size is the number of cells,
+   the one the proof and the borrow state. Beside the string forms, which are
+   unchanged (the overlap rule): a directory that is bytes of a program's
+   arguments, made at run time, is given as it is. The failure names the
+   directory by its bytes before the first zero. The NUL of another array than
+   the directory's is rejected (tests/static/reject/run-directory-nul-other-array). *)
+#pub fn run_or_fail_in_directory_proved
+  {sn:nat | sn < $B.BUILDER_CAP}
+  {ld:agz}{nd:pos}{ds:$A.cells}{kd:nat | kd < nd}
+  (directory_nul: NUL_AT(ds, nd, kd) |
+   program: string sn, directory: !$A.cborrow(ld, nd, ds), directory_size: int nd,
+   arguments: $L.listv(arg_entry))
+  : $R.result($B.sized_rope, run_directory_failure)
+
+(* run-directory-bytes: run_or_fail_in_directory_proved whose failure holds the
+   stdout, as run_or_fail_in_directory_keeping_output's does *)
+#pub fn run_or_fail_in_directory_keeping_output_proved
+  {sn:nat | sn < $B.BUILDER_CAP}
+  {ld:agz}{nd:pos}{ds:$A.cells}{kd:nat | kd < nd}
+  (directory_nul: NUL_AT(ds, nd, kd) |
+   program: string sn, directory: !$A.cborrow(ld, nd, ds), directory_size: int nd,
+   arguments: $L.listv(arg_entry))
+  : $R.result($B.sized_rope, run_directory_failure_with_output)
+
+(* run-directory-bytes: run_status in a directory given as bytes: an exit of
+   any status is the answer (run_exit), and only a run that did not exit, or
+   whose directory could not be entered, is the failure. *)
+#pub fn run_status_in_directory_proved
+  {sn:nat | sn < $B.BUILDER_CAP}
+  {ld:agz}{nd:pos}{ds:$A.cells}{kd:nat | kd < nd}
+  (directory_nul: NUL_AT(ds, nd, kd) |
+   program: string sn, directory: !$A.cborrow(ld, nd, ds), directory_size: int nd,
+   arguments: $L.listv(arg_entry))
+  : $R.result(run_exit, run_directory_failure)
+
 (* run-or-fail: the bytes read from a child's stream at a time, and the most
    its stdout and stderr may hold together: the bytes read are an int, and the
    bound is _drain's termination metric *)
@@ -1928,48 +1966,102 @@ fn _rope_of_string {sn:nat | sn < $B.BUILDER_CAP} (text: string sn): $B.sized_ro
   val () = $B.sized_rope_bput(r, text)
 in r end
 
-(* run-or-fail-directory: a run_or_fail answer as the directory form's: the
-   same stdout, the same end in run_directory_ended *)
-fn _in_directory (directory: $B.sized_rope, answer: $R.result($B.sized_rope, run_failure_with_output))
-  : $R.result($B.sized_rope, run_directory_failure_with_output) =
-  case+ answer of
-  | ~$R.ok(output) => let
-      val () = _rope_free(directory)
-    in $R.ok(output) end
+(* run-directory-bytes: a run that exited, with any status, in a directory
+   named by its rope: the directory, the command, the status, stdout, stderr *)
+datavtype _exited_in_directory =
+  | _exited_in_directory_mk of ($B.sized_rope, $B.sized_rope, int, $B.sized_rope, $B.sized_rope)
+
+(* run-or-fail-directory: the end of a run that started in directory, as
+   run_or_fail's, with the directory said in its failure *)
+fn _directory_ended (directory: $B.sized_rope, ended: $R.result(_exited, run_failure_with_output))
+  : $R.result(_exited_in_directory, run_directory_failure_with_output) =
+  case+ ended of
+  | ~$R.ok(exited) => let
+      val+ ~_exited_mk(command, status, output, errors) = exited
+    in $R.ok(_exited_in_directory_mk(directory, command, status, output, errors)) end
   | ~$R.err(failure) => let
       val+ ~run_failure_with_output_mk(command, ending, output, errors) = failure
     in $R.err(run_directory_failure_with_output_mk(command, directory, run_directory_ended(ending), output, errors)) end
 
+(* run-or-fail-directory: the answer of a run in a directory that ended: its
+   stdout for an exit of 0, and kept in the failure of every other end *)
+fn _directory_answered (ended: $R.result(_exited_in_directory, run_directory_failure_with_output))
+  : $R.result($B.sized_rope, run_directory_failure_with_output) =
+  case+ ended of
+  | ~$R.err(failure) => $R.err(failure)
+  | ~$R.ok(exited) => let
+      val+ ~_exited_in_directory_mk(directory, command, status, output, errors) = exited
+    in
+      if status = 0 then let
+        val () = _rope_free(directory)
+        val () = _rope_free(command)
+        val () = _rope_free(errors)
+      in $R.ok(output) end
+      else $R.err(run_directory_failure_with_output_mk(command, directory,
+        run_directory_ended(run_exited(status)), output, errors))
+    end
+
 (* run-or-fail-directory: a failure without the stdout it kept, the
    run_directory_failure of run_or_fail_in_directory *)
+fn _directory_failure_without_output (failure: run_directory_failure_with_output): run_directory_failure = let
+  val+ ~run_directory_failure_with_output_mk(command, directory, ending, output, errors) = failure
+  val () = _rope_free(output)
+in run_directory_failure_mk(command, directory, ending, errors) end
+
 fn _directory_without_output (answer: $R.result($B.sized_rope, run_directory_failure_with_output))
   : $R.result($B.sized_rope, run_directory_failure) =
   case+ answer of
   | ~$R.ok(output) => $R.ok(output)
-  | ~$R.err(failure) => let
-      val+ ~run_directory_failure_with_output_mk(command, directory, ending, output, errors) = failure
-      val () = _rope_free(output)
-    in $R.err(run_directory_failure_mk(command, directory, ending, errors)) end
+  | ~$R.err(failure) => $R.err(_directory_failure_without_output(failure))
 
-implement run_or_fail_in_directory_keeping_output {sn}{sd} (program, directory, arguments) = let
+(* run-directory-bytes: the answer of a run in a directory that ended: the exit
+   of any status, or the failure, without the stdout *)
+fn _directory_status_answered (ended: $R.result(_exited_in_directory, run_directory_failure_with_output))
+  : $R.result(run_exit, run_directory_failure) =
+  case+ ended of
+  | ~$R.err(failure) => $R.err(_directory_failure_without_output(failure))
+  | ~$R.ok(exited) => let
+      val+ ~_exited_in_directory_mk(directory, command, status, output, errors) = exited
+      val () = _rope_free(directory)
+      val () = _rope_free(command)
+    in $R.ok(run_exit_mk(status, output, errors)) end
+
+(* run-directory-bytes: the directory's bytes before the first zero, as the C
+   reads them; each byte is read at an index the size bounds *)
+fun _directory_shown {ld:agz}{nd:nat}{ds:$A.cells}{i:nat | i <= nd} .<nd - i>.
+  (directory: !$A.cborrow(ld, nd, ds), size: int nd, at: int i, shown: !$B.sized_rope): void =
+  if at >= size then ()
+  else let
+    val (_ | value) = $A.cborrow_get(directory, at)
+  in
+    if value = 0 then ()
+    else let
+      val () = $B.sized_rope_put(shown, value)
+    in _directory_shown(directory, size, at + 1, shown) end
+  end
+
+(* run-or-fail-directory: the run itself in a directory, for each call that
+   answers it, as _run_ended is for the calls that name none: shown is the
+   directory as the failure says it *)
+fn _run_ended_in_directory {sn:nat | sn < $B.BUILDER_CAP}
+  {ld:agz}{nd:pos}{ds:$A.cells}{kd:nat | kd < nd}
+  (directory_nul: NUL_AT(ds, nd, kd) |
+   program: string sn, shown: $B.sized_rope, directory: !$A.cborrow(ld, nd, ds),
+   arguments: $L.listv(arg_entry))
+  : $R.result(_exited_in_directory, run_directory_failure_with_output) = let
   val command = $B.sized_rope_create()
   val () = $B.sized_rope_bput(command, program)
   val arguments = _arguments_shown(command, arguments)
-  val shown = _rope_of_string(directory)
   var name = $B.create()
   val () = $B.bput(name, program)
   val @(name_array, name_used) = $B.into_arr(name)
   val (nul | path) = path_of_string_proved(program)
-  val (directory_nul | directory_path) = path_of_string_proved(directory)
   val @(frozen, view) = $A.barr_freeze(path)
-  val @(directory_frozen, directory_view) = $A.barr_freeze(directory_path)
-  val spawned = spawn_in_directory_proved(nul, directory_nul | view, directory_view,
+  val spawned = spawn_in_directory_proved(nul, directory_nul | view, directory,
     $L.list_vt_cons(@(name_array, name_used), arguments), $L.list_vt_nil(),
     dev_null(), pipe_new(), pipe_new())
   val () = $A.cborrow_drop(frozen, view)
   val () = $A.barr_free($A.barr_thaw(frozen))
-  val () = $A.cborrow_drop(directory_frozen, directory_view)
-  val () = $A.barr_free($A.barr_thaw(directory_frozen))
 in
   case+ spawned of
   | ~spawn_failed(errno) =>
@@ -1982,8 +2074,47 @@ in
       val+ ~spawn_pipes_mk(child, input, output_end, error_end) = started
       val () = pipe_end_close(input)
       val @(output, errors, drained) = _read_both(output_end, error_end)
-    in _in_directory(shown, _answer_of(command, drained, child_wait_outcome(child), output, errors)) end
+    in _directory_ended(shown, _ended_of(command, drained, child_wait_outcome(child), output, errors)) end
 end
+
+(* run-directory-bytes: the directory a string names, as a path with its NUL
+   proved, run through _run_ended_in_directory *)
+fn _run_ended_in_directory_of_string {sn:nat | sn < $B.BUILDER_CAP}{sd:nat | sd < $B.BUILDER_CAP}
+  (program: string sn, directory: string sd, arguments: $L.listv(arg_entry))
+  : $R.result(_exited_in_directory, run_directory_failure_with_output) = let
+  val (directory_nul | directory_path) = path_of_string_proved(directory)
+  val @(directory_frozen, directory_view) = $A.barr_freeze(directory_path)
+  val ended = _run_ended_in_directory(directory_nul | program, _rope_of_string(directory), directory_view, arguments)
+  val () = $A.cborrow_drop(directory_frozen, directory_view)
+  val () = $A.barr_free($A.barr_thaw(directory_frozen))
+in ended end
+
+(* run-directory-bytes: the same for a directory given as bytes *)
+fn _run_ended_in_directory_of_bytes {sn:nat | sn < $B.BUILDER_CAP}
+  {ld:agz}{nd:pos}{ds:$A.cells}{kd:nat | kd < nd}
+  (directory_nul: NUL_AT(ds, nd, kd) |
+   program: string sn, directory: !$A.cborrow(ld, nd, ds), directory_size: int nd,
+   arguments: $L.listv(arg_entry))
+  : $R.result(_exited_in_directory, run_directory_failure_with_output) = let
+  val shown = $B.sized_rope_create()
+  val () = _directory_shown(directory, directory_size, 0, shown)
+in _run_ended_in_directory(directory_nul | program, shown, directory, arguments) end
+
+implement run_or_fail_in_directory_keeping_output {sn}{sd} (program, directory, arguments) =
+  _directory_answered(_run_ended_in_directory_of_string(program, directory, arguments))
+
+implement run_or_fail_in_directory_keeping_output_proved {sn}{ld}{nd}{ds}{kd}
+  (directory_nul | program, directory, directory_size, arguments) =
+  _directory_answered(_run_ended_in_directory_of_bytes(directory_nul | program, directory, directory_size, arguments))
+
+implement run_or_fail_in_directory_proved {sn}{ld}{nd}{ds}{kd}
+  (directory_nul | program, directory, directory_size, arguments) =
+  _directory_without_output(run_or_fail_in_directory_keeping_output_proved(directory_nul |
+    program, directory, directory_size, arguments))
+
+implement run_status_in_directory_proved {sn}{ld}{nd}{ds}{kd}
+  (directory_nul | program, directory, directory_size, arguments) =
+  _directory_status_answered(_run_ended_in_directory_of_bytes(directory_nul | program, directory, directory_size, arguments))
 
 implement run_or_fail_in_directory {sn}{sd} (program, directory, arguments) =
   _directory_without_output(run_or_fail_in_directory_keeping_output(program, directory, arguments))
@@ -2245,9 +2376,9 @@ fn test_run_or_fail_in_directory_signaled (): bool =
 
 (* the kinds no real run gives, through the directory form's answer *)
 fn test_run_or_fail_in_directory_wait_failed (): bool =
-  _test_directory_says(_directory_without_output(_in_directory(_test_rope("/tmp"),
-      _answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
-        _test_rope("out\n"), _test_rope("late\n")))),
+  _test_directory_says(_directory_without_output(_directory_answered(_directory_ended(_test_rope("/tmp"),
+      _ended_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+        _test_rope("out\n"), _test_rope("late\n"))))),
     "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
 
 (* run-or-fail-keeping-output (process#133): each end of a run, through
@@ -2358,9 +2489,9 @@ fn test_run_keeping_output_in_directory_signaled (): bool =
     "sh -c echo partial; kill -9 $$ failed in /: was killed by signal 9\nits standard output:\npartial\nit wrote nothing to standard error\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
 
 fn test_run_keeping_output_in_directory_wait_failed (): bool =
-  _test_keeping_directory_says(_in_directory(_test_rope("/tmp"),
-      _answer_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
-        _test_rope("out\n"), _test_rope("late\n"))),
+  _test_keeping_directory_says(_directory_answered(_directory_ended(_test_rope("/tmp"),
+      _ended_of(_test_rope("sh -c true"), _drained_all(), child_wait_failed(10),
+        _test_rope("out\n"), _test_rope("late\n")))),
     "sh -c true failed in /tmp: could not be waited for, errno 10 (No child processes)\nits standard output:\nout\nits standard error:\nlate\nnext step: its end is not known: check that nothing else in this process reaps its children (SIGCHLD ignored, another waitpid), then run it again\n")
 
 (* run-status (process#137): an exit of any status is an answer, with the stdout
@@ -2428,5 +2559,168 @@ fn test_run_status_exit_through_answer (): bool =
   _test_exit_is(_status_answered(_ended_of(_test_rope("sh -c true"), _drained_all(), child_exited(126),
       _test_rope("o"), _test_rope("e"))),
     126, "o", "e")
+
+(* run-directory-bytes (process#138): the directory as bytes built at run time,
+   with its NUL proved in their cells as path_of_string_proved proves it: the
+   leading bytes, the NUL, junk after it (bytes the C does not read, none for
+   most tests) and a last zero *)
+fn _test_directory_cells {sl:nat | sl <= 1024}{sj:nat | sj <= 1024}
+  (leading: string sl, junk: string sj)
+  : [l:agz][cs:$A.cells][k:nat | k < 524288] (NUL_AT(cs, 524288, k) | $A.barr(l, 524288, cs)) = let
+  var b = $B.create()
+  val () = $B.bput(b, leading)
+  val () = $B.put_char(b, 0)
+  val () = $B.bput(b, junk)
+  val () = $B.put_char(b, 0)
+  val @(arr, len) = $B.to_arr(b)
+  val (cells | a) = $A.barr_of_arr(arr)
+  val (set | a) = $A.barr_set(a, len - 1, 0)
+  prval len_ok = $A.setc_len(set, cells)
+  prval nul_ok = $A.setc_nth_same(set)
+  prval nul = NUL_mk(len_ok, nul_ok)
+in (nul | a) end
+
+fn _test_run_in_bytes {sl:nat | sl <= 1024}{sj:nat | sj <= 1024}{sn:nat | sn < $B.BUILDER_CAP}
+  (leading: string sl, junk: string sj, program: string sn, arguments: $L.listv(arg_entry))
+  : $R.result($B.sized_rope, run_directory_failure) = let
+  val (nul | directory) = _test_directory_cells(leading, junk)
+  val @(frozen, view) = $A.barr_freeze(directory)
+  val answer = run_or_fail_in_directory_proved(nul | program, view, 524288, arguments)
+  val () = $A.cborrow_drop(frozen, view)
+  val () = $A.barr_free($A.barr_thaw(frozen))
+in answer end
+
+fn _test_keeping_in_bytes {sl:nat | sl <= 1024}{sj:nat | sj <= 1024}{sn:nat | sn < $B.BUILDER_CAP}
+  (leading: string sl, junk: string sj, program: string sn, arguments: $L.listv(arg_entry))
+  : $R.result($B.sized_rope, run_directory_failure_with_output) = let
+  val (nul | directory) = _test_directory_cells(leading, junk)
+  val @(frozen, view) = $A.barr_freeze(directory)
+  val answer = run_or_fail_in_directory_keeping_output_proved(nul | program, view, 524288, arguments)
+  val () = $A.cborrow_drop(frozen, view)
+  val () = $A.barr_free($A.barr_thaw(frozen))
+in answer end
+
+fn _test_status_in_bytes {sl:nat | sl <= 1024}{sj:nat | sj <= 1024}{sn:nat | sn < $B.BUILDER_CAP}
+  (leading: string sl, junk: string sj, program: string sn, arguments: $L.listv(arg_entry))
+  : $R.result(run_exit, run_directory_failure) = let
+  val (nul | directory) = _test_directory_cells(leading, junk)
+  val @(frozen, view) = $A.barr_freeze(directory)
+  val answer = run_status_in_directory_proved(nul | program, view, 524288, arguments)
+  val () = $A.cborrow_drop(frozen, view)
+  val () = $A.barr_free($A.barr_thaw(frozen))
+in answer end
+
+fn _test_shell {sn:nat | sn < $B.BUILDER_CAP} (script: string sn): $L.list_vt(arg_entry, 2) =
+  $L.list_vt_cons(_test_argument("-c"), $L.list_vt_cons(_test_argument(script), $L.list_vt_nil()))
+
+fn _test_status_directory_says {sn:nat | sn < $B.BUILDER_CAP}
+  (answer: $R.result(run_exit, run_directory_failure), text: string sn): bool =
+  case+ answer of
+  | ~$R.ok(exited) => let val () = run_exit_free(exited) in false end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), text)
+
+(* an exit of 0, a directory of bytes, and what it printed *)
+fn test_run_in_bytes_gives_stdout (): bool =
+  case+ _test_run_in_bytes("/", "", "pwd", $L.list_vt_cons(_test_argument("-P"), $L.list_vt_nil())) of
+  | ~$R.ok(output) => _test_rope_is(output, "/\n")
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), "")
+
+(* bytes after the first zero are not the directory: the C reads up to it, and so does the message *)
+fn test_run_in_bytes_stops_at_zero (): bool =
+  _test_directory_says(_test_run_in_bytes("/process-run-or-fail-no-directory", "junk", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_run_in_bytes_missing (): bool =
+  _test_directory_says(_test_run_in_bytes("/process-run-or-fail-no-directory", "", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_run_in_bytes_file (): bool =
+  _test_directory_says(_test_run_in_bytes("/etc/passwd", "", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_run_in_bytes_not_started (): bool =
+  _test_directory_says(_test_run_in_bytes("/", "", "process-run-or-fail-nowhere",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed in /: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_run_in_bytes_exit_125 (): bool =
+  _test_directory_says(_test_run_in_bytes("/", "", "sh", _test_shell("exit 125")),
+    "sh -c exit 125 failed in /: exited with status 125\nit wrote nothing to standard error\nnext step: read its standard error above and fix what it names\n")
+
+fn test_run_in_bytes_exit_126 (): bool =
+  _test_directory_says(_test_run_in_bytes("/", "", "sh", _test_shell("exit 126")),
+    "sh -c exit 126 failed in /: exited with status 126\nit wrote nothing to standard error\nnext step: read its standard error above and fix what it names\n")
+
+fn test_run_in_bytes_exit_127 (): bool =
+  _test_directory_says(_test_run_in_bytes("/", "", "sh", _test_shell("exit 127")),
+    "sh -c exit 127 failed in /: exited with status 127\nit wrote nothing to standard error\nnext step: read its standard error above and fix what it names\n")
+
+(* the keeping form: the stdout of a failing exit, and the same directory failures *)
+fn test_keeping_in_bytes_gives_stdout (): bool =
+  case+ _test_keeping_in_bytes("/", "", "pwd", $L.list_vt_cons(_test_argument("-P"), $L.list_vt_nil())) of
+  | ~$R.ok(output) => _test_rope_is(output, "/\n")
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_with_output_message(failure), "")
+
+fn test_keeping_in_bytes_missing (): bool =
+  _test_keeping_directory_says(_test_keeping_in_bytes("/process-run-or-fail-no-directory", "", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)\nit wrote nothing to standard output\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_keeping_in_bytes_file (): bool =
+  _test_keeping_directory_says(_test_keeping_in_bytes("/etc/passwd", "", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)\nit wrote nothing to standard output\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_keeping_in_bytes_not_started (): bool =
+  _test_keeping_directory_says(_test_keeping_in_bytes("/", "", "process-run-or-fail-nowhere",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed in /: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard output\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_keeping_in_bytes_exit_126 (): bool =
+  _test_keeping_directory_says(_test_keeping_in_bytes("/", "", "sh", _test_shell("pwd -P; echo oops >&2; exit 126")),
+    "sh -c pwd -P; echo oops >&2; exit 126 failed in /: exited with status 126\nits standard output:\n/\nits standard error:\noops\nnext step: read its standard error above and fix what it names\n")
+
+(* run_status in a directory of bytes: any exit is the answer *)
+fn test_status_in_bytes_exit_0 (): bool =
+  case+ _test_status_in_bytes("/", "", "sh", _test_shell("pwd -P; printf err >&2")) of
+  | ~$R.ok(exited) => let
+      val+ ~run_exit_mk(status, output, errors) = exited
+      val same_output = _test_rope_is(output, "/\n")
+      val same_errors = _test_rope_is(errors, "err")
+    in status = 0 && same_output && same_errors end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), "")
+
+fn test_status_in_bytes_exit_125 (): bool =
+  case+ _test_status_in_bytes("/", "", "sh", _test_shell("pwd -P; printf bad >&2; exit 125")) of
+  | ~$R.ok(exited) => let
+      val+ ~run_exit_mk(status, output, errors) = exited
+      val same_output = _test_rope_is(output, "/\n")
+      val same_errors = _test_rope_is(errors, "bad")
+    in status = 125 && same_output && same_errors end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), "")
+
+fn test_status_in_bytes_exit_127 (): bool =
+  case+ _test_status_in_bytes("/", "", "sh", _test_shell("exit 127")) of
+  | ~$R.ok(exited) => let
+      val+ ~run_exit_mk(status, output, errors) = exited
+      val () = _rope_free(output)
+      val () = _rope_free(errors)
+    in status = 127 end
+  | ~$R.err(failure) => _test_rope_is(run_directory_failure_message(failure), "")
+
+fn test_status_in_bytes_missing (): bool =
+  _test_status_directory_says(_test_status_in_bytes("/process-run-or-fail-no-directory", "", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /process-run-or-fail-no-directory: the directory could not be entered, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_status_in_bytes_file (): bool =
+  _test_status_directory_says(_test_status_in_bytes("/etc/passwd", "", "sh", _test_shell("echo ran")),
+    "sh -c echo ran failed in /etc/passwd: the directory could not be entered, errno 20 (Not a directory)\nit wrote nothing to standard error\nnext step: check that the directory exists, is a directory and may be entered\n")
+
+fn test_status_in_bytes_not_started (): bool =
+  _test_status_directory_says(_test_status_in_bytes("/", "", "process-run-or-fail-nowhere",
+      $L.list_vt_cons(_test_argument("a"), $L.list_vt_nil())),
+    "process-run-or-fail-nowhere a failed in /: could not be started, errno 2 (No such file or directory)\nit wrote nothing to standard error\nnext step: check that the program is installed, executable and on PATH\n")
+
+fn test_status_in_bytes_signaled (): bool =
+  _test_status_directory_says(_test_status_in_bytes("/", "", "sh", _test_shell("echo going >&2; kill -9 $$")),
+    "sh -c echo going >&2; kill -9 $$ failed in /: was killed by signal 9\nits standard error:\ngoing\nnext step: find what sent the signal (a memory or time limit, a person, a crash) and run it again\n")
 
 end
