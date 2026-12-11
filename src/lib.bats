@@ -35,6 +35,7 @@ $UNSAFE begin
 #include <errno.h>
 #include <string.h>
 #include <signal.h>
+#include <spawn.h>
 
 typedef struct {
   int pid;
@@ -124,11 +125,68 @@ static int _set_address_limit(int bytes) {
   return setrlimit(RLIMIT_AS, &rl);
 }
 
+/* spawn-open: the file action that sets one standard stream (target 0, 1 or 2)
+   as the fork child does: mode 0 its end of the pipe (pipefd[0] for stdin,
+   pipefd[1] for the others), both ends closed after; 1 the descriptor fd,
+   closed after; 2 /dev/null; 3 as the parent has it. Returns 0 or an errno. */
+static int _stream_action(posix_spawn_file_actions_t *fa, int mode, int target,
+                          const int *pipefd, int fd) {
+  int rc = 0;
+  if (mode == 0) {
+    int mine = target == 0 ? pipefd[0] : pipefd[1];
+    int other = target == 0 ? pipefd[1] : pipefd[0];
+    if (mine != target) {
+      rc = posix_spawn_file_actions_adddup2(fa, mine, target);
+      if (rc == 0) rc = posix_spawn_file_actions_addclose(fa, mine);
+    }
+    if (rc == 0 && other != target) rc = posix_spawn_file_actions_addclose(fa, other);
+  } else if (mode == 1) {
+    if (fd != target) {
+      rc = posix_spawn_file_actions_adddup2(fa, fd, target);
+      if (rc == 0) rc = posix_spawn_file_actions_addclose(fa, fd);
+    }
+  } else if (mode == 2) {
+    rc = posix_spawn_file_actions_addopen(fa, target, "/dev/null",
+                                          target == 0 ? O_RDONLY : O_WRONLY, 0);
+  }
+  return rc;
+}
+
+/* spawn-open: posix_spawnp (glibc makes the child with CLONE_VFORK, so this
+   process waits, uninterruptibly, until the child has run its file actions
+   and exec'd) with the streams set as _proc_spawn sets them and then
+   open_path opened read-only on open_fd in the child before the exec. The
+   outcome of an action or the exec is the return value, an errno or 0 with
+   the pid in *pid. */
+static int _spawn_opening(int *pid, const char *path,
+                          char *const *argv, char *const *envv,
+                          int stdin_mode, const int *stdin_pipe, int stdin_fd,
+                          int stdout_mode, const int *stdout_pipe, int stdout_fd,
+                          int stderr_mode, const int *stderr_pipe, int stderr_fd,
+                          const char *open_path, int open_fd) {
+  posix_spawn_file_actions_t fa;
+  pid_t made = 0;
+  int rc = posix_spawn_file_actions_init(&fa);
+  if (rc != 0) return rc;
+  rc = _stream_action(&fa, stdin_mode, 0, stdin_pipe, stdin_fd);
+  if (rc == 0) rc = _stream_action(&fa, stdout_mode, 1, stdout_pipe, stdout_fd);
+  if (rc == 0) rc = _stream_action(&fa, stderr_mode, 2, stderr_pipe, stderr_fd);
+  if (rc == 0) rc = posix_spawn_file_actions_addopen(&fa, open_fd, open_path, O_RDONLY, 0);
+  if (rc == 0) rc = posix_spawnp(&made, path, &fa, (const posix_spawnattr_t *)0, argv, envv);
+  posix_spawn_file_actions_destroy(&fa);
+  if (rc == 0) *pid = (int)made;
+  return rc;
+}
+
 /* spawn-directory: dir is the child's working directory, or NULL to keep the
    parent's; a chdir that fails is reported apart from an exec that fails
    (_spawn_res.directory_failed is 1, the errno is returned as for exec).
    address-limit: address_limit < 0 is no limit; else the child's RLIMIT_AS in
-   bytes, set between fork and exec (a failure is reported as an exec's is). */
+   bytes, set between fork and exec (a failure is reported as an exec's is).
+   spawn-open: open_path (not NULL) is opened read-only on descriptor open_fd
+   (0 to 2) in the child before the exec, which then is made by posix_spawnp
+   (_spawn_opening), not fork; dir and address_limit are not used with it, and
+   a failed open or exec is the errno returned, as an exec that could not run is. */
 static int _proc_spawn(
   const char *path,
   const char *dir,
@@ -137,7 +195,8 @@ static int _proc_spawn(
   int stdin_mode, int stdin_fd,
   int stdout_mode, int stdout_fd,
   int stderr_mode, int stderr_fd,
-  int address_limit
+  int address_limit,
+  const char *open_path, int open_fd
 ) {
   _spawn_res.pid = -1;
   _spawn_res.stdin_parent_fd = -1;
@@ -228,7 +287,14 @@ static int _proc_spawn(
     }
   }
 
-  int pid = fork();
+  int pid;
+  if (open_path) {
+    int rc = _spawn_opening(&pid, path, (char *const *)argv_ptrs,
+      inherit ? envv : (char *const *)envp_ptrs,
+      stdin_mode, stdin_pipe, stdin_fd, stdout_mode, stdout_pipe, stdout_fd,
+      stderr_mode, stderr_pipe, stderr_fd, open_path, open_fd);
+    if (rc != 0) { pid = -1; errno = rc; }
+  } else pid = fork();
   if (pid < 0) {
     int e = errno;
     free(envv); free(argv_ptrs); free(envp_ptrs);
@@ -723,6 +789,30 @@ end
    stderr_cfg: stream_config(serr))
   : spawn_outcome(sin, sout, serr)
 
+(* spawn-open (process#128): as spawn_inherit_env_with_unreaped, with open_path
+   opened read-only on descriptor open_fd (0, 1 or 2) in the child before the
+   exec, after the streams are set, so it replaces what the stream's config put
+   there. The child is made by posix_spawn (vfork semantics): this process waits,
+   uninterruptibly, until the child has opened the path and exec'd, so a FIFO
+   nobody writes holds it in state D. A path that cannot be opened (ENOENT,
+   EACCES, ...) and an exec that cannot run both fail the spawn with their errno,
+   as an exec that could not run does. The path's NUL is proved as the executable's
+   is. *)
+#pub fn spawn_with_opened_path
+  {sin:bool}{sout:bool}{serr:bool}
+  {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
+  {lo:agz}{no:pos}{os:$A.cells}{ko:nat | ko < no}{fd:nat | fd <= 2}
+  (nul: NUL_AT(cs, np, k), open_nul: NUL_AT(os, no, ko) |
+   path: !$A.cborrow(lp, np, cs),
+   open_path: !$A.cborrow(lo, no, os),
+   open_fd: int fd,
+   argv: $L.listv(arg_entry),
+   extra: $L.listv(arg_entry),
+   stdin_cfg: stream_config(sin),
+   stdout_cfg: stream_config(sout),
+   stderr_cfg: stream_config(serr))
+  : $R.result(spawned(sin, sout, serr), int)
+
 (* exec-replace: replaces this process, returns only an errno; detail in CLAUDE.md. *)
 #pub fn exec_inherit_env_with
   {lp:agz}{np:pos}{cs:$A.cells}{k:nat | k < np}
@@ -834,7 +924,8 @@ fn _spawn_ptrs
   val serr_fd = _cfg_fd(stderr_cfg)
   val pid = $UNSAFE begin $extfcall(int, "_proc_spawn",
     path, directory, argv, argv_count, envp, envp_count,
-    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd, address_limit) end
+    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd, address_limit,
+    the_null_ptr, ~1) end
 in
   if pid >= 0 then let
     val stdin_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdin_fd") end
@@ -1085,6 +1176,7 @@ fn _spawn_raw_proved
    argv: !$A.borrow(byte, la, na), argv_count: int,
    envp: !$A.borrow(byte, le, ne), envp_count: int,
    address_limit: int,
+   open_path: ptr, open_fd: int,
    stdin_cfg: stream_config(sin),
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
@@ -1101,7 +1193,8 @@ fn _spawn_raw_proved
     $UNSAFE.castvwtp1{ptr}(path), the_null_ptr,
     $UNSAFE.castvwtp1{ptr}(argv), argv_count,
     $UNSAFE.castvwtp1{ptr}(envp), envp_count,
-    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd, address_limit) end
+    sin_mode, sin_fd, sout_mode, sout_fd, serr_mode, serr_fd, address_limit,
+    open_path, open_fd) end
 in
   if pid > 0 then let
     val stdin_pfd = $UNSAFE begin $extfcall(int, "_spawn_get_stdin_fd") end
@@ -1153,7 +1246,7 @@ implement spawn_unreaped {sin}{sout}{serr}{lp}{np}{cs}{k}
   val @(envp_arr, _) = $B.into_arr(envp_b)
   val @(fz_e, bv_e) = $A.freeze<byte>(envp_arr)
   val r = (if argv_fits && envp_fits then
-    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, envp_c, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
+    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, envp_c, ~1, the_null_ptr, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
     else _spawned_too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawned(sin, sout, serr), int)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
@@ -1173,6 +1266,7 @@ fn _spawn_env_with
    argv: $L.listv(arg_entry),
    extra: $L.listv(arg_entry),
    address_limit: int,
+   open_path: ptr, open_fd: int,
    stdin_cfg: stream_config(sin),
    stdout_cfg: stream_config(sout),
    stderr_cfg: stream_config(serr))
@@ -1184,7 +1278,7 @@ fn _spawn_env_with
   val @(envp_arr, _) = $B.into_arr(envp_b)
   val @(fz_e, bv_e) = $A.freeze<byte>(envp_arr)
   val r = (if argv_fits && extra_fits then
-    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, ~(extra_c + 1), address_limit, stdin_cfg, stdout_cfg, stderr_cfg)
+    _spawn_raw_proved(nul | path, bv_a, argc, bv_e, ~(extra_c + 1), address_limit, open_path, open_fd, stdin_cfg, stdout_cfg, stderr_cfg)
     else _spawned_too_big(stdin_cfg, stdout_cfg, stderr_cfg)): $R.result(spawned(sin, sout, serr), int)
   val () = $A.drop<byte>(fz_a, bv_a)
   val () = $A.free<byte>($A.thaw<byte>(fz_a))
@@ -1196,7 +1290,7 @@ in r end
    child (unreaped-child) *)
 implement spawn_inherit_env_with_unreaped {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) =
-  _spawn_env_with(nul | path, argv, extra, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
+  _spawn_env_with(nul | path, argv, extra, ~1, the_null_ptr, ~1, stdin_cfg, stdout_cfg, stderr_cfg)
 
 implement spawn_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, envp, stdin_cfg, stdout_cfg, stderr_cfg) =
@@ -1206,13 +1300,19 @@ implement spawn_inherit_env_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, stdin_cfg, stdout_cfg, stderr_cfg) =
   _spawned_as_pipes(spawn_inherit_env_unreaped(nul | path, argv, stdin_cfg, stdout_cfg, stderr_cfg))
 
+implement spawn_with_opened_path {sin}{sout}{serr}{lp}{np}{cs}{k}{lo}{no}{os}{ko}{fd}
+  (nul, open_nul | path, open_path, open_fd, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) =
+  _spawn_env_with(nul | path, argv, extra, ~1,
+    $UNSAFE begin $UNSAFE.castvwtp1{ptr}(open_path) end, open_fd,
+    stdin_cfg, stdout_cfg, stderr_cfg)
+
 implement spawn_inherit_env_with_proved {sin}{sout}{serr}{lp}{np}{cs}{k}
   (nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg) =
   _spawned_as_pipes(spawn_inherit_env_with_unreaped(nul | path, argv, extra, stdin_cfg, stdout_cfg, stderr_cfg))
 
 implement spawn_inherit_env_with_address_limit {sin}{sout}{serr}{lp}{np}{cs}{k}{bytes}
   (nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg) =
-  _spawned_as_pipes(_spawn_env_with(nul | path, argv, extra, address_limit_bytes, stdin_cfg, stdout_cfg, stderr_cfg))
+  _spawned_as_pipes(_spawn_env_with(nul | path, argv, extra, address_limit_bytes, the_null_ptr, ~1, stdin_cfg, stdout_cfg, stderr_cfg))
 
 (* spawn-directory: both NULs proved, the C reads path and directory as strings. *)
 implement spawn_in_directory_proved {sin}{sout}{serr}{lp}{np}{cs}{k}{ld}{nd}{ds}{kd}

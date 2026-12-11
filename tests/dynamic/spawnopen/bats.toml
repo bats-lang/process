@@ -1,0 +1,12 @@
+[package]
+name = "spawnopen"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"env" = ""
+"file" = ""
+"list" = ""
+"process" = ""
+"result" = ""
