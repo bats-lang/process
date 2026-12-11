@@ -8,10 +8,15 @@
 #use result as R
 
 (* spawn-open (process#128): spawn_with_opened_path, whose child opens a path
-   on a descriptor before the exec. Mode 'o' of this
-   binary is the small program: it spawns /bin/true with descriptor 0 opened
-   from a FIFO nobody writes. The test polls that program's
-   /proc/<pid>/stat until the state is D (it waits, uninterruptibly, for its
+   on a descriptor before the exec. Every case runs in a mode of this binary
+   that main spawns, not in main: main runs under valgrind, which makes the
+   child of posix_spawn (a clone with CLONE_VM and CLONE_VFORK) without the
+   shared memory glibc reports an open's or an exec's failure through, so under
+   valgrind posix_spawn answers 0 for a child that failed (a C program of
+   posix_spawnp with an open of /nonexistent prints rc=2 alone and rc=0 under
+   valgrind). The modes run without it. Mode o spawns /bin/true with descriptor
+   0 opened from a FIFO nobody writes; the test polls that program's
+   /proc/<pid>/stat until its state is D (it waits, uninterruptibly, for its
    child, which sits in open(2)), then opens the FIFO and sees it exit 0. *)
 
 fn arg {sn:nat | sn <= 1024} (s: string sn): $P.arg_entry = let
@@ -102,15 +107,31 @@ fn the_program (): int =
       val () = $P.pipe_end_close(e)
     in ended($P.unreaped_wait(c)) end
 
-(* this binary in mode o, its pid polled for state D, then the FIFO opened
-   for writing: @(D seen, FIFO opened, exit of the program) *)
-fn fifo_case (): @(int, int, int) = let
+(* this binary in mode, not under valgrind (./dist/debug is the test's own build) *)
+fn spawn_self {sn:nat | sn <= 1024} (mode: string sn): $R.result($P.spawned(false, false, false), int) = let
   val (nul | pa) = $P.path_of_string_proved("./dist/debug/spawnopen")
   val @(fp, bp) = $A.barr_freeze(pa)
-  val r = $P.spawn_unreaped(nul | bp, argv2("spawnopen", "o"), no_extra(),
+  val r = $P.spawn_unreaped(nul | bp, argv2("spawnopen", mode), no_extra(),
     $P.dev_null(), $P.dev_null(), $P.dev_null())
   val () = $A.cborrow_drop(fp, bp)
   val () = $A.barr_free($A.barr_thaw(fp))
+in r end
+
+(* the exit status of this binary in mode, or 3000 + the errno of a spawn that failed *)
+fn self_status {sn:nat | sn <= 1024} (mode: string sn): int =
+  case+ spawn_self(mode) of
+  | ~$R.err(e) => 3000 + e
+  | ~$R.ok(sp) => let
+      val+ ~$P.spawned_mk(c, i, o, e) = sp
+      val () = $P.pipe_end_close(i)
+      val () = $P.pipe_end_close(o)
+      val () = $P.pipe_end_close(e)
+    in ended($P.unreaped_wait(c)) end
+
+(* this binary in mode o, its pid polled for state D, then the FIFO opened
+   for writing: @(D seen, FIFO opened, exit of the program) *)
+fn fifo_case (): @(int, int, int) = let
+  val r = spawn_self("o")
 in
   case+ r of
   | ~$R.err(_) => @(~3, ~3, ~3)
@@ -158,6 +179,23 @@ fun first_nul {l:agz}{n:pos}{i:nat | i <= n} .<n - i>.
   else if byte2int0($A.get<byte>(buf, i)) = 0 then i
   else first_nul(buf, i + 1, n)
 
+(* mode m: the missing file to open; exit with the errno of the spawn (0 if it made a child) *)
+fn missing_file (): int =
+  errno_of(spawn_open("/bin/true", "./spawnopen.nothing", 0, argv1("true"),
+    $P.inherit(), $P.inherit()))
+
+(* mode x: an exec that fails is its own errno (EACCES for a directory): the
+   path to open opens *)
+fn exec_directory (): int =
+  errno_of(spawn_open("/", "/dev/null", 0, argv1("x"), $P.inherit(), $P.inherit()))
+
+(* mode c: cat's answer, 0 when it read the two bytes of the file and exited 0 *)
+fn cat_file (): int = let
+  val @(n, b0, b1, cat) = file_case()
+in
+  if n = 2 && b0 = char2int0('h') && b1 = char2int0('i') && cat = 0 then 0 else 1
+end
+
 fn run_all (): void = let
   val made = sh("rm -f spawnopen.fifo; mkfifo spawnopen.fifo")
   val () = println! ("FIFO made: ", made)
@@ -166,22 +204,17 @@ fn run_all (): void = let
   val () = println! ("FIFO opened for writing: ", opened)
   val () = println! ("child exit after the FIFO is opened: ", exited)
   val _ = sh("rm -f spawnopen.fifo")
-  val missing = errno_of(spawn_open("/bin/true", "./spawnopen.nothing", 0, argv1("true"),
-    $P.inherit(), $P.inherit()))
+  val missing = self_status("m")
   val () = println! ("missing file to open: errno ", missing)
   val file_made = sh("printf hi > spawnopen.txt")
   val () = println! ("file made: ", file_made)
-  val @(n, b0, b1, cat) = file_case()
-  val () = println! ("file opened on stdin over /dev/null, cat read: ", n, " bytes, ",
-    b0, " ", b1)
-  val () = println! ("cat exit: ", cat)
+  val cat = self_status("c")
+  val () = println! ("file opened on stdin over /dev/null, cat read it: ", cat)
   val _ = sh("rm -f spawnopen.txt")
-  (* an exec that fails is its own errno (EACCES for a directory): the path to open opens *)
-  val denied = errno_of(spawn_open("/", "/dev/null", 0, argv1("x"),
-    $P.inherit(), $P.inherit()))
+  val denied = self_status("x")
+  val () = println! ("exec of a directory: errno ", denied)
   val ok = made = 0 && seen = 0 && opened = 0 && exited = 0 && missing = 2
-    && file_made = 0 && n = 2 && b0 = char2int0('h') && b1 = char2int0('i') && cat = 0
-    && denied = 13
+    && file_made = 0 && cat = 0 && denied = 13
 in
   if ok then println! ("spawnopen: all cases pass")
   else exit_void(1)
@@ -201,6 +234,9 @@ in
       val () = $A.free<byte>(buf)
     in
       if mode = char2int0('o') then exit_void(the_program())
+      else if mode = char2int0('m') then exit_void(missing_file())
+      else if mode = char2int0('x') then exit_void(exec_directory())
+      else if mode = char2int0('c') then exit_void(cat_file())
       else run_all()
     end
 end

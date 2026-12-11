@@ -185,8 +185,9 @@ static int _spawn_opening(int *pid, const char *path,
    bytes, set between fork and exec (a failure is reported as an exec's is).
    spawn-open: open_path (not NULL) is opened read-only on descriptor open_fd
    (0 to 2) in the child before the exec, which then is made by posix_spawnp
-   (_spawn_opening), not fork; dir and address_limit are not used with it, and
-   a failed open or exec is the errno returned, as an exec that could not run is. */
+   (_spawn_opening), not fork; with it dir must be NULL and address_limit < 0
+   (else EINVAL), and a failed open or exec is the errno returned, as an exec that
+   could not run is. */
 static int _proc_spawn(
   const char *path,
   const char *dir,
@@ -198,6 +199,10 @@ static int _proc_spawn(
   int address_limit,
   const char *open_path, int open_fd
 ) {
+  /* spawn-open: a spawn by posix_spawn has no chdir and no setrlimit between
+     the clone and the exec, so a directory or an address limit with an opened
+     path is refused (EINVAL), never ignored; no typed spawn asks for both */
+  if (open_path && (dir || address_limit >= 0)) return -EINVAL;
   _spawn_res.pid = -1;
   _spawn_res.stdin_parent_fd = -1;
   _spawn_res.stdout_parent_fd = -1;

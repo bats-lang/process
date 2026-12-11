@@ -4,7 +4,6 @@ FIFO opened for writing: 0
 child exit after the FIFO is opened: 0
 missing file to open: errno 2
 file made: 0
-file opened on stdin over /dev/null, cat read: 2 bytes, 104 105
-cat exit: 0
+file opened on stdin over /dev/null, cat read it: 0
 exec of a directory: errno 13
 spawnopen: all cases pass
