@@ -1,0 +1,11 @@
+[package]
+name = "filesizelimit"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"builder" = ""
+"env" = ""
+"list" = ""
+"process" = ""
+"result" = ""
