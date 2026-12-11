@@ -86,7 +86,7 @@ fn errno_of (r: $R.result($P.spawned(false, false, false), int)): int =
       val () = $P.pipe_end_close(i)
       val () = $P.pipe_end_close(o)
       val () = $P.pipe_end_close(e)
-      val _ = $P.unreaped_wait(c)
+      val _ = ended($P.unreaped_wait(c))
     in 0 end
 
 (* mode 'o': /bin/true with the FIFO on descriptor 0; its exit status, or

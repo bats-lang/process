@@ -12,8 +12,13 @@ fn finish {sin,sout,serr:bool}
       val () = $P.pipe_end_close(i)
       val () = $P.pipe_end_close(o)
       val () = $P.pipe_end_close(e)
-      val _ = $P.unreaped_wait(c)
-    in () end
+    in
+      case+ $P.unreaped_wait(c) of
+      | ~$P.child_exited(_) => ()
+      | ~$P.child_signaled(_) => ()
+      | ~$P.child_wait_failed(_) => ()
+      | ~$P.child_wait_unexpected(_) => ()
+    end
   | ~$R.err(_) => ()
 
 (* spawn-open: the control of the rejects of spawn_with_opened_path: each NUL and
