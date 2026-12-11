@@ -453,7 +453,7 @@ end
 
 (* The NUL of a path: byte k of the n bytes whose cells are cs is zero, so
    the C string spawn reads from the path ends at k, inside the array. Made
-   only by path_of_string_proved, from the array package's own proofs of the cells
+   only by path_of_string_proved and path_of_builder_proved, from the array package's own proofs of the cells
    (CLEN: n cells; NTH: cell k is 0). spawn_proved borrows the path with the same
    cells (cborrow), so the bytes it reads are the ones the proof names. A
    dataprop is not linear, so one proof serves every spawn of the path. *)
@@ -610,6 +610,16 @@ end
 #pub fn path_of_string_proved {sn:nat | sn < $B.BUILDER_CAP} (s: string sn)
   : [l:agz][n:pos][cs:$A.cells][k:nat | k < n]
     (NUL_AT(cs, n, k) | $A.barr(l, n, cs))
+
+(* path-of-builder (bats-lang/bats#471): a path for spawn from a builder's
+   bytes, the builder consumed. Its n bytes are copied into an array of
+   exactly n + 1 bytes and the zero is byte n, so a builder full to
+   BUILDER_CAP still has room for its NUL (path_of_string_proved puts the zero
+   in the builder, which a full builder has no room for). The answer's int is
+   n, the index of the NUL. A zero among the builder's bytes ends the C string
+   there, as for path_of_string_proved. *)
+#pub fn path_of_builder_proved {bn:nat | bn <= $B.BUILDER_CAP} (b: $B.builder(bn))
+  : [l:agz][cs:$A.cells] (NUL_AT(cs, bn + 1, bn) | $A.barr(l, bn + 1, cs), int bn)
 
 (* path: an executable's path, or a command name without '/', looked up
    on this process's PATH as execvp does, with its NUL (nul) proved in
@@ -1134,6 +1144,21 @@ implement path_of_string_proved {sn} (s) = let
   prval nul_ok = $A.setc_nth_same(set)
   prval nul = NUL_mk(len_ok, nul_ok)
 in (nul | a) end
+
+implement path_of_builder_proved {bn} (b) = let
+  val @(small, len) = $B.into_arr(b)
+  val grown = $A.alloc<byte>(len + 1)
+  val @(fz, bv) = $A.freeze<byte>(small)
+  val @(text, rest) = $A.borrow_split<byte>(fz, bv, len)
+  val () = $A.write_borrow(grown, 0, text, len)
+  val () = $A.drop<byte>(fz, $A.borrow_join<byte>(fz, text, rest))
+  val () = $A.free<byte>($A.thaw<byte>(fz))
+  val (cells | a) = $A.barr_of_arr(grown)
+  val (set | a) = $A.barr_set(a, len, 0)
+  prval len_ok = $A.setc_len(set, cells)
+  prval nul_ok = $A.setc_nth_same(set)
+  prval nul = NUL_mk(len_ok, nul_ok)
+in (nul | a, len) end
 
 (* E2BIG, as _too_big, for the unreaped spawns *)
 fn _spawned_too_big {sin,sout,serr:bool}
