@@ -9,7 +9,8 @@
 (* file-size-limit: /bin/sh runs `head` writing 100000 bytes to a file under
    an RLIMIT_FSIZE; the write must fail with EFBIG (head exits 1), not end
    head with SIGXFSZ (sh answers 153), and the file holds the limit's bytes.
-   *)
+   Enforcement is the kernel's: Linux and macOS enforce RLIMIT_FSIZE, so the
+   cases hold on both. *)
 
 fn arg {sn:nat | sn <= 1024} (s: string sn): $P.arg_entry = let
   var b = $B.create()
