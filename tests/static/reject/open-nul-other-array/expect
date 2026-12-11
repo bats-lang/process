@@ -1,4 +1,3 @@
 function spawn_same
 line 37
 unsolved constraint: C3NSTRprop(C3TKmain(); S2Eeqeq(S2Evar(cs$_); S2Evar(cs2$_)))
-/tmp/tmp.yEL2UQDD1i/pkg/src/bin/open-nul-other-array.bats: 1864(line=43, offs=33) -- 1867(line=43, offs=36): warning(3): the constraint [S2Eeqeq(S2Evar(cs2$_); S2Evar(cs$_))] cannot be translated into a form accepted by the constraint solver.
