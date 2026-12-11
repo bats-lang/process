@@ -39,7 +39,7 @@ fn waited (r: $R.result($P.spawn_pipes(false, false, false), int)): int =
 
 (* argv of the script: head's status is the exit, the file's size must be the
    limit (given as $1), else 99 *)
-fn script_argv (limit: string): $L.listv($P.arg_entry) =
+fn script_argv {sn:nat | sn <= 1024} (limit: string sn): $L.listv($P.arg_entry) =
   $L.list_vt_cons(arg("sh"),
   $L.list_vt_cons(arg("-c"),
   $L.list_vt_cons(arg("f=/tmp/filesizelimit.$$; head -c 100000 /dev/zero > $f 2>/dev/null; s=$?; n=$(wc -c < $f); rm -f $f; [ $n -eq $1 ] || exit 99; exit $s"),
@@ -50,7 +50,7 @@ fn self_argv (): $L.listv($P.arg_entry) =
   $L.list_vt_cons(arg("filesizelimit"), $L.list_vt_cons(arg("r"), $L.list_vt_nil()))
 
 (* The script under a file size limit of bytes *)
-fn write_under {b:nat} (limit: string, bytes: int b): int = let
+fn write_under {sn:nat | sn <= 1024}{b:nat} (limit: string sn, bytes: int b): int = let
   val (nul | pa) = $P.path_of_string_proved("/bin/sh")
   val @(fp, bp) = $A.barr_freeze(pa)
   val r = $P.spawn_inherit_env_with_file_size_limit(nul | bp, script_argv(limit), no_extra(),
