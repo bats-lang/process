@@ -125,7 +125,8 @@ implement main0 () = let
   val builder_early = run_builder(builder_of("/bin/sh\000junk"), sh_c("exit 5"))
   val builder_empty = run_builder($B.create(), $L.list_vt_cons(arg("x"), $L.list_vt_nil()))
   val builder_full = run_builder(fill_builder($B.create(), 0), $L.list_vt_cons(arg("x"), $L.list_vt_nil()))
-  val builder_ok = builder_sh = 4 && builder_early = 5 && builder_empty = 1013 && builder_full = too_long
+  (* an empty path is ENOENT as execvp answers it, whatever the last PATH entry (exec search) *)
+  val builder_ok = builder_sh = 4 && builder_early = 5 && builder_empty = 1002 && builder_full = too_long
 in
   if one_byte = 1002 && early = 4 && too_long_is_class && old_bound = too_long && builder_ok then println! ("nulpath: all cases pass")
   else let
