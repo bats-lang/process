@@ -8,5 +8,5 @@ on:
     paths: ['src/**', 'bats.toml']
 jobs:
   publish:
-    uses: bats-lang/repository-prototype/.github/workflows/publish.yml@97edb0e9ad65d5067f4f5efd0a94601eb912d601 # repository-prototype main 97edb0e
+    uses: bats-lang/repository-prototype/.github/workflows/publish.yml@b6a6f00135c72c51dcaae5b3a6473a61bed43c75 # repository-prototype main b6a6f00
     secrets: inherit
