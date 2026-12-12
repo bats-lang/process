@@ -62,6 +62,30 @@ in code end
 (* 'a' for every byte but the first, a slash: an absolute name, so no PATH search *)
 fn byte_at (i: int): [v:int | 0 <= v; v < 256] int v = if i = 0 then 47 else 97
 
+(* the path made by path_of_builder_proved of b, spawned with argv *)
+fn run_builder {bn:nat | bn <= $B.BUILDER_CAP}
+  (b: $B.builder(bn), argv: $L.listv($P.arg_entry)): int = let
+  val (nul | pa, _) = $P.path_of_builder_proved(b)
+  val @(fp, bp) = $A.barr_freeze(pa)
+  val code = status($P.spawn_inherit_env_proved(nul | bp, argv, $P.dev_null(), $P.dev_null(), $P.dev_null()))
+  val () = $A.cborrow_drop(fp, bp)
+  val () = $A.barr_free($A.barr_thaw(fp))
+in code end
+
+fn builder_of {sn:nat | sn <= 1024} (s: string sn): $B.builder(sn) = let
+  var b = $B.create()
+  val () = $B.bput(b, s)
+in b end
+
+(* a builder of BUILDER_CAP bytes, a slash and then 'a': full, no room for a zero *)
+fun fill_builder {n:nat | n <= $B.BUILDER_CAP} .<$B.BUILDER_CAP - n>.
+  (b: $B.builder(n), n: int n): $B.builder($B.BUILDER_CAP) =
+  if n >= 524288 then b
+  else let
+    var grown = b
+    val () = $B.put_char(grown, byte_at(n))
+  in fill_builder(grown, n + 1) end
+
 (* every byte but byte k set, byte k's zero kept: the NUL's proof follows *)
 fun fill {l:agz}{n:pos}{k:nat | k < n}{cs:$A.cells}{i:nat | i <= n} .<n - i>.
   (nul: $A.NTH(cs, k, 0), len: $A.CLEN(cs, n) | a: $A.barr(l, n, cs), i: int i, n: int n, k: int k)
@@ -96,9 +120,16 @@ implement main0 () = let
      platform answers its own number for it; old_bound must be that number *)
   val too_long = bound_path(5000, 4999)
   val too_long_is_class = too_long > 1000 && too_long != 1013 && too_long != 1002
+  (* path_of_builder_proved (bats-lang/bats#471): the builder's bytes, then its NUL *)
+  val builder_sh = run_builder(builder_of("/bin/sh"), sh_c("exit 4"))
+  val builder_early = run_builder(builder_of("/bin/sh\000junk"), sh_c("exit 5"))
+  val builder_empty = run_builder($B.create(), $L.list_vt_cons(arg("x"), $L.list_vt_nil()))
+  val builder_full = run_builder(fill_builder($B.create(), 0), $L.list_vt_cons(arg("x"), $L.list_vt_nil()))
+  val builder_ok = builder_sh = 4 && builder_early = 5 && builder_empty = 1013 && builder_full = too_long
 in
-  if one_byte = 1002 && early = 4 && too_long_is_class && old_bound = too_long then println! ("nulpath: all cases pass")
+  if one_byte = 1002 && early = 4 && too_long_is_class && old_bound = too_long && builder_ok then println! ("nulpath: all cases pass")
   else let
-    val () = println! ("FAIL nulpath: one_byte=", one_byte, " early=", early, " old_bound=", old_bound, " too_long=", too_long)
+    val () = println! ("FAIL nulpath: one_byte=", one_byte, " early=", early, " old_bound=", old_bound, " too_long=", too_long,
+      " builder_sh=", builder_sh, " builder_early=", builder_early, " builder_empty=", builder_empty, " builder_full=", builder_full)
   in exit_void(1) end
 end
