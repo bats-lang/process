@@ -15,4 +15,4 @@ on:
 
 jobs:
   check:
-    uses: bats-lang/repository-prototype/.github/workflows/package-check.yml@5d2a5e52b0e01476ecfb8041a8c4ca6c01a1fcb4 # repository-prototype main 5d2a5e5
+    uses: bats-lang/repository-prototype/.github/workflows/package-check.yml@b6a6f00135c72c51dcaae5b3a6473a61bed43c75 # repository-prototype main b6a6f00

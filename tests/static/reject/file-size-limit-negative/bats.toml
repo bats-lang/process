@@ -1,0 +1,9 @@
+[package]
+name = "file_size_limit_negative"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
+"result" = ""
