@@ -1,0 +1,4 @@
+4096 byte limit, write 100000: head exit 1
+0 byte limit, write 100000: head exit 1
+4096 byte limit, raise to 8192: errno 1
+filesizelimit: all cases pass
