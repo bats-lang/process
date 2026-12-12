@@ -10,7 +10,7 @@
    which may come before k: the proof says only that byte k is zero. Two
    shapes that the other tests do not spawn: a path of one byte, "x", a
    name without '/' that no PATH entry holds, so spawn gives ENOENT (2),
-   1002 (an empty path would be looked up as a directory, EACCES, 1013);
+   1002 (an empty path is ENOENT too, as execvp answers it: exec search);
    and a path whose string holds a zero before its last byte, "/bin/sh"
    then a zero and "junk": the C string is "/bin/sh", so the child runs it
    and exits 4; and a path at the old bound, 524288 bytes (bats-lang/process#63
@@ -25,9 +25,10 @@
    ENAMETOOLONG (1036 on Linux, bats-lang/process#72), and old_bound must equal it
    (the reference must also be a spawn errno, not 1002 or 1013). Mutants (each applied and
    restored): the NUL at byte 524287 moved to byte 0 (bound_path(524288, 0)):
-   the C string is empty, old_bound=1013 (EACCES), not too_long;
+   the C string is empty, old_bound=1002 (ENOENT), not too_long;
    path_of_string_proved writing its NUL at
-   byte 0: one_byte and early are 1013. A status is the child's exit code, or
+   byte 0: early is 1002, not 4 (one_byte is 1002 either way, so only
+   early tells that mutant apart). A status is the child's exit code, or
    1000 + spawn's errno. *)
 fn arg {sn:nat | sn <= 1024} (s: string sn): $P.arg_entry = let
   var b = $B.create()
