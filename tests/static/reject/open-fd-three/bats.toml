@@ -1,0 +1,9 @@
+[package]
+name = "open_fd_three"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
+"result" = ""

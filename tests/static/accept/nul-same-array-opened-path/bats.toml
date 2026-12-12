@@ -1,0 +1,9 @@
+[package]
+name = "nul_same_array_opened_path"
+kind = "bin"
+
+[dependencies]
+"array" = ""
+"list" = ""
+"process" = ""
+"result" = ""

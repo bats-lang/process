@@ -1,0 +1,9 @@
+FIFO made: 0
+spawner in state D while its child opens a FIFO nobody writes: 0
+FIFO opened for writing: 0
+child exit after the FIFO is opened: 0
+missing file to open: errno 2
+file made: 0
+file opened on stdin over /dev/null, cat read it: 0
+exec of a directory: errno 13
+spawnopen: all cases pass
